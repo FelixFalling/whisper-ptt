@@ -5,13 +5,13 @@ PYTHON ?= python3
 VENV_PYTHON ?= $(ROOT)/venv/bin/python
 UNIT := whisper-ptt.service
 
-.PHONY: help check check-indicator test test-full deploy status logs start stop push publish update require-clean mac-app mac-install
+.PHONY: help check check-indicator test test-full deploy status logs start stop push publish update require-clean mac-app mac-install mac-test
 help: ## List available commands
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  make %-12s %s\n", $$1, $$2}' "$(ROOT)/Makefile"
 
 check: ## Check Python, shell, JSON, and GNOME JavaScript syntax
 	@cd "$(ROOT)" && $(PYTHON) tools/check.py
-	@cd "$(ROOT)" && bash -n bin/whisper-ptt bin/whisper-history install-links.sh tools/check-indicator.sh mac/install.sh mac/package.sh mac/app/build.sh mac/app/signing.sh mac/app/remote-build.sh tools/deploy.sh tools/shell-rig.sh
+	@cd "$(ROOT)" && bash -n bin/whisper-ptt bin/whisper-history install-links.sh tools/check-indicator.sh mac/install.sh mac/package.sh mac/app/build.sh mac/app/signing.sh mac/app/remote-build.sh tools/deploy.sh tools/shell-rig.sh mac/app/Tests/run.sh
 	@cd "$(ROOT)" && node --input-type=module --check < gnome-extension/whisper-polish@felixfalling/extension.js
 	@cd "$(ROOT)" && node --input-type=module --check < bin/whisper-history.js
 
@@ -63,6 +63,10 @@ update: ## Pull committed updates from GitHub and deploy locally
 mac-app: ## Build the Mac menu bar app over SSH; the .dmg lands in the Mac's Downloads (MAC=ssh-host)
 	@test -n "$(MAC)" || { echo 'Name the Mac: make mac-app MAC=<ssh host>' >&2; exit 1; }
 	@bash "$(ROOT)/mac/app/remote-build.sh" "$(MAC)"
+
+mac-test: ## Compile the Mac app's key and history checks on the Mac over SSH and run them (MAC=ssh-host)
+	@test -n "$(MAC)" || { echo 'Name the Mac: make mac-test MAC=<ssh host>' >&2; exit 1; }
+	@tar -C "$(ROOT)/mac/app" -cf - Sources Tests | ssh "$(MAC)" 'D=$$(mktemp -d) && tar -xf - -C "$$D" && "$$D/Tests/run.sh"; rc=$$?; rm -rf "$$D"; exit $$rc'
 
 mac-install: ## Build the Mac app over SSH and install it in the Mac's Applications (MAC=ssh-host)
 	@test -n "$(MAC)" || { echo 'Name the Mac: make mac-install MAC=<ssh host>' >&2; exit 1; }

@@ -70,8 +70,8 @@ enum Check {
         var ok = true
         let (cfg, problem) = Config.load()
         print("settings  \(Config.url.path): \(problem ?? "ok")")
-        if TriggerKey.named(cfg.key) == nil {
-            print("key       unknown \"\(cfg.key)\"")
+        for name in cfg.keys where TriggerKey.named(name) == nil {
+            print("key       unknown \"\(name)\"")
             ok = false
         }
         if problem == nil, let desktop = Desktop(cfg) {
@@ -144,6 +144,16 @@ enum Snapshot {
         save(Panel().environmentObject(d), dark: true, as: dir.appendingPathComponent("menu-dark.png"))
         d.preview(link: .off("desktop"), last: sample)
         save(Panel().environmentObject(d), dark: false, as: dir.appendingPathComponent("menu-desktop-off.png"))
+        let now = Date()
+        let kept = [
+            History.Entry(id: 3, at: now, text: sample.text, typed: true),
+            History.Entry(id: 2, at: now.addingTimeInterval(-600), text: "Remind me to send the slides before the meeting.", typed: true),
+            History.Entry(id: 1, at: now.addingTimeInterval(-3600), text: "The second paragraph needs a citation for the latency numbers.", typed: false),
+        ]
+        d.preview(link: .desktop("desktop"), last: sample, recent: kept, showEarlier: true)
+        save(Panel().environmentObject(d), dark: false, as: dir.appendingPathComponent("menu-history.png"))
+        d.preview(link: .desktop("desktop"), last: nil, recent: kept, showEarlier: false)
+        save(Panel().environmentObject(d), dark: true, as: dir.appendingPathComponent("menu-history-after-restart.png"))
         d.preview(link: .starting("desktop"), last: nil)
         save(Panel().environmentObject(d), dark: true, as: dir.appendingPathComponent("menu-desktop-starting.png"))
         d.preview(link: .desktop("desktop"), last: nil, remoteSwitch: false)

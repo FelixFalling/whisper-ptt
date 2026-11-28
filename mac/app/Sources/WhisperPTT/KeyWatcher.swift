@@ -1,9 +1,11 @@
 import CoreGraphics
 import Foundation
 
-/// Hears the trigger key in every app through a listen-only event tap, which macOS allows
-/// once the app has Input Monitoring (or Accessibility). Pressing any other key while the
-/// trigger is held reports .otherKey, so Option still types accents and symbols.
+/// Hears the trigger keys in every app through a listen-only event tap, which macOS allows
+/// once the app has Input Monitoring (or Accessibility). Pressing any other key while a
+/// trigger is held reports .otherKey, so Option still types accents and symbols. With
+/// several trigger keys, .down comes with the first one pressed and .up when the last one
+/// is let go; pressing a second trigger is not "another key".
 final class KeyWatcher {
     enum Event { case down, up, otherKey }
 
@@ -16,13 +18,15 @@ final class KeyWatcher {
     private(set) var isDown = false
     var isRunning: Bool { tap != nil }
 
-    private let key: TriggerKey
+    private let keys: [TriggerKey]
+    private let triggerFlags: UInt64
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var flags: UInt64 = 0
 
-    init(key: TriggerKey) {
-        self.key = key
+    init(keys: [TriggerKey]) {
+        self.keys = keys
+        triggerFlags = keys.reduce(0) { $0 | $1.flag }
     }
 
     /// False while macOS does not allow it yet; call again once it does.
@@ -57,20 +61,25 @@ final class KeyWatcher {
         isDown = false
     }
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) {
+    // Not private: Tests/main.swift feeds it synthetic events.
+    func handle(_ type: CGEventType, _ event: CGEvent) {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         case .flagsChanged:
             let now = event.flags.rawValue
             defer { flags = now }
-            if event.getIntegerValueField(.keyboardEventKeycode) == key.keyCode {
-                let down = now & key.flag != 0
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            // Whether any trigger is held, read from the flags every time rather than
+            // counted: a release the tap missed (it is switched off when it falls behind)
+            // then cannot leave a key "held" for good.
+            let down = keys.contains { now & $0.flag != 0 }
+            if keys.contains(where: { $0.keyCode == code }) || down != isDown {
                 if down != isDown {
                     isDown = down
                     onEvent(down ? .down : .up)
                 }
-            } else if isDown, now & ~flags & Self.modifierBits != 0 {
+            } else if isDown, now & ~flags & Self.modifierBits & ~triggerFlags != 0 {
                 onEvent(.otherKey)          // another modifier went down
             }
         case .keyDown:

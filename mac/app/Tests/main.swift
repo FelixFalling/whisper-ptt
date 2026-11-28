@@ -1,0 +1,77 @@
+// Checks for the trigger keys and the dictation history, run on the Mac by Tests/run.sh,
+// which compiles this file with the app's own KeyWatcher.swift, Config.swift and
+// History.swift. Synthetic key events only reach the watcher directly; nothing is typed.
+import CoreGraphics
+import Foundation
+
+enum Log { static func write(_ message: String) {} }
+
+var failures = 0
+func check(_ condition: Bool, _ what: String) {
+    print((condition ? "  ok    " : "  FAIL  ") + what)
+    if !condition { failures += 1 }
+}
+
+// macOS's flags for a held modifier: the generic bit plus the key's own left/right bit.
+let option: UInt64 = 0x80000, command: UInt64 = 0x100000, shift: UInt64 = 0x20000
+func flagsChanged(_ keyCode: Int64, _ flags: UInt64) -> CGEvent {
+    let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keyCode), keyDown: true)!
+    event.type = .flagsChanged
+    event.flags = CGEventFlags(rawValue: flags)
+    return event
+}
+func keyDown(_ keyCode: Int64) -> CGEvent {
+    CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keyCode), keyDown: true)!
+}
+
+print("trigger keys")
+let rightOption = TriggerKey.named("alt_r")!, rightCommand = TriggerKey.named("cmd_r")!
+check(TriggerKey.describe([rightOption, rightCommand]) == "right ⌥ Option or right ⌘ Command", "the menu names every key")
+
+var events: [KeyWatcher.Event] = []
+let one = KeyWatcher(keys: [rightOption])
+one.onEvent = { events.append($0) }
+one.handle(.flagsChanged, flagsChanged(61, option | 0x40))
+one.handle(.keyDown, keyDown(0))                            // "a" while held: an accent, say
+one.handle(.flagsChanged, flagsChanged(61, 0))
+check(events == [.down, .otherKey, .up], "one key: down, another key, up (got \(events))")
+
+events = []
+let two = KeyWatcher(keys: [rightOption, rightCommand])
+two.onEvent = { events.append($0) }
+two.handle(.flagsChanged, flagsChanged(61, option | 0x40))                     // right Option
+two.handle(.flagsChanged, flagsChanged(54, option | 0x40 | command | 0x10))    // + right Command
+two.handle(.flagsChanged, flagsChanged(61, command | 0x10))                    // Option let go
+check(events == [.down], "a second trigger is not another key, and letting go of one does not end it (got \(events))")
+two.handle(.flagsChanged, flagsChanged(54, 0))
+check(events == [.down, .up], "the dictation ends when the last trigger is let go (got \(events))")
+
+events = []
+two.handle(.flagsChanged, flagsChanged(61, option | 0x40))
+two.handle(.flagsChanged, flagsChanged(56, option | 0x40 | shift | 0x02))      // left Shift: not a trigger
+check(events == [.down, .otherKey], "another modifier still counts as another key (got \(events))")
+two.handle(.flagsChanged, flagsChanged(56, 0))                                 // its release was missed
+check(events == [.down, .otherKey, .up], "a release the tap missed is caught up from the flags (got \(events))")
+
+print("history")
+let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wptt-history-\(getpid())")
+var history = History(keep: 3)
+history.url = folder.appendingPathComponent("history.jsonl")
+for text in ["one", "two", "three", "four"] { history.add(text, typed: text != "two") }
+let kept = history.recent(10)
+check(kept.map(\.text) == ["four", "three", "two"], "keeps the newest, newest first (got \(kept.map(\.text)))")
+check(kept.first(where: { $0.text == "two" })?.typed == false, "remembers text that was not pasted")
+let mode = (try? FileManager.default.attributesOfItem(atPath: history.url.path)[.posixPermissions] as? Int) ?? -1
+check(mode == 0o600, "the file is readable by this user only (got \(String(mode, radix: 8)))")
+let folderMode = (try? FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int) ?? -1
+check(folderMode == 0o700, "and so is its folder (got \(String(folderMode, radix: 8)))")
+History(keep: 2, url: history.url).enforce()
+check(history.recent(10).map(\.text) == ["four", "three"], "a lowered size takes effect at launch")
+history.clear()
+check(history.recent(10).isEmpty, "Clear History empties it")
+History(keep: 0, url: history.url).enforce()
+check(!FileManager.default.fileExists(atPath: history.url.path), "0 deletes the file")
+try? FileManager.default.removeItem(at: folder)
+
+print(failures == 0 ? "\nall passed" : "\n\(failures) failed")
+exit(failures == 0 ? 0 : 1)

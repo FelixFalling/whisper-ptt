@@ -24,6 +24,10 @@ final class Dictation: ObservableObject {
         let place: String               // where it was transcribed
     }
 
+    /// How the last dictation ended, shown in the menu bar for a moment so each one visibly
+    /// ends one way or another. "Nothing heard" used to show and sound nothing at all.
+    enum Outcome { case pasted, nothing, failed }
+
     // The two switches, remembered across launches.
     @Published var enabled: Bool {
         didSet {
@@ -36,7 +40,14 @@ final class Dictation: ObservableObject {
     }
 
     @Published private(set) var recording = false   // a press that outlasted min_duration
-    @Published private(set) var busy = 0            // dictations being transcribed or pasted
+    @Published private(set) var busy = 0 {          // dictations being transcribed or pasted
+        didSet { animateBusy() }
+    }
+    @Published private(set) var busyFrame = false   // flips while busy: the menu bar icon moves
+    @Published private(set) var outcome: Outcome?
+    @Published private(set) var recent: [History.Entry] = []    // newest first
+    @Published private(set) var copiedEntry: Int?               // an entry just copied again
+    @Published var showEarlier = false
     @Published private(set) var link = Link.checking
     @Published private(set) var remoteSwitch = false    // the desktop's switch answers: Whisper there can be flipped from here
     @Published private(set) var switching: Bool?        // the position the desktop is being switched to
@@ -48,7 +59,8 @@ final class Dictation: ObservableObject {
 
     let config: Config
     let configProblem: String?
-    let key: TriggerKey
+    let keys: [TriggerKey]
+    let history: History
     let local: LocalTranscriber
     private let desktop: Desktop?
     private let watcher: KeyWatcher
@@ -67,16 +79,21 @@ final class Dictation: ObservableObject {
     private var lastCheck = Date.distantPast
     private var startingSince = Date.distantPast
     private var previewing = false                  // drawn by --snapshot, not live
+    private var busyTimer: Timer?
+    private var outcomes = 0                        // which outcome is showing, so an older one's timer leaves a newer one alone
 
     init() {
         let (cfg, problem) = Config.load()
-        let key = TriggerKey.named(cfg.key) ?? TriggerKey.named("alt_r")!
+        let known = cfg.keys.compactMap(TriggerKey.named)
+        let unknown = cfg.keys.filter { TriggerKey.named($0) == nil }
+        let keys = known.isEmpty ? [TriggerKey.named("alt_r")!] : known
         config = cfg
-        configProblem = problem ?? (TriggerKey.named(cfg.key) == nil ? "Unknown key \"\(cfg.key)\" in mac.json" : nil)
-        self.key = key
+        configProblem = problem ?? unknown.first.map { "Unknown key \"\($0)\" in mac.json" }
+        self.keys = keys
+        history = History(keep: cfg.historySize)
         desktop = problem == nil ? Desktop(cfg) : nil
         local = LocalTranscriber(python: cfg.fallbackPythonPath)
-        watcher = KeyWatcher(key: key)
+        watcher = KeyWatcher(keys: keys)
         UserDefaults.standard.register(defaults: ["enabled": true, "cleanup": true])
         enabled = UserDefaults.standard.bool(forKey: "enabled")
         cleanup = UserDefaults.standard.bool(forKey: "cleanup")
@@ -87,6 +104,9 @@ final class Dictation: ObservableObject {
     }
 
     var fallbackAvailable: Bool { config.fallback && local.isAvailable }
+
+    /// "right ⌥ Option", or several joined with "or".
+    var keyLabel: String { TriggerKey.describe(keys) }
 
     var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -99,6 +119,8 @@ final class Dictation: ObservableObject {
         refreshPermissions()
         refreshLink()
         checkTerminalClient()
+        history.enforce()
+        recent = history.recent(10)
         schedule()
         // What was true before the lid closed need not be now. Tailscale takes a moment.
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -254,17 +276,26 @@ final class Dictation: ObservableObject {
             return
         }
         Log.write(String(format: "%.1fs of speech -> %.2fs on %@, %d characters", speech, took, place, text.count))
-        guard !text.isEmpty else { return }         // nothing was said
+        guard !text.isEmpty else {                  // nothing was said
+            show(.nothing)
+            return
+        }
         last = Result(text: text, speech: speech, took: took, place: place)
         problem = nil
+        let said = text
         if config.trailingSpace { text += " " }
         // Never paste while the key is held: Cmd+V with Option down is another command.
         while watcher.isDown { try? await Task.sleep(for: .milliseconds(30)) }
-        if Paster.paste(text, restoreClipboard: config.restoreClipboard) {
+        let pasted = Paster.paste(text, restoreClipboard: config.restoreClipboard)
+        history.add(said, typed: pasted)
+        recent = history.recent(10)
+        if pasted {
             Sound.play("Pop", if: config.sounds)
+            show(.pasted)
         } else {
             problem = "Copied to the clipboard. Allow Accessibility to paste it for you."
             Sound.play("Basso", if: config.sounds)
+            show(.failed)
             refreshPermissions()
         }
     }
@@ -273,6 +304,35 @@ final class Dictation: ObservableObject {
         Log.write(message)
         problem = message
         Sound.play("Basso", if: config.sounds)
+        show(.failed)
+    }
+
+    /// The menu bar says how a dictation ended for three seconds.
+    private func show(_ now: Outcome) {
+        outcomes += 1
+        let mine = outcomes
+        outcome = now
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if outcomes == mine { outcome = nil }
+        }
+    }
+
+    /// While busy, the menu bar's speech bubble alternates with one with dots in it, so it
+    /// is plain that something is still being worked on. Only then: a timer at rest would
+    /// wake the Mac for nothing.
+    private func animateBusy() {
+        if busy > 0, busyTimer == nil {
+            let timer = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.busyFrame.toggle() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            busyTimer = timer
+        } else if busy == 0 {
+            busyTimer?.invalidate()
+            busyTimer = nil
+            busyFrame = false
+        }
     }
 
     // MARK: Switches and status
@@ -321,6 +381,33 @@ final class Dictation: ObservableObject {
                 refreshLink()
             }
         }
+    }
+
+    /// Copies an earlier dictation again.
+    func copy(_ entry: History.Entry) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(entry.text, forType: .string)
+        copiedEntry = entry.id
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if copiedEntry == entry.id { copiedEntry = nil }
+        }
+    }
+
+    /// Deletes every kept dictation, after asking.
+    func clearHistory() {
+        let alert = NSAlert()
+        alert.messageText = "Clear the dictation history?"
+        alert.informativeText = "Every kept dictation on this Mac is deleted. New ones are kept again from now on."
+        alert.addButton(withTitle: "Clear")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        history.clear()
+        recent = []
+        last = nil
+        showEarlier = false
     }
 
     func copyLast() {
@@ -476,14 +563,23 @@ final class Dictation: ObservableObject {
     var symbol: String {
         if !enabled { return "waveform.slash" }
         if recording { return "mic.fill" }
-        if busy > 0 { return "text.bubble" }
+        if busy > 0 { return busyFrame ? "ellipsis.bubble" : "text.bubble" }
+        switch outcome {
+        case .pasted: return "checkmark.circle"
+        case .nothing: return "mic.slash"
+        case .failed: return "exclamationmark.triangle"
+        case nil: break
+        }
         if !missing.isEmpty { return "waveform.badge.exclamationmark" }
         return "waveform"
     }
 
     func preview(link: Link, last: Result?, missing: [Permission] = [], problem: String? = nil,
-                 recording: Bool = false, remoteSwitch: Bool = true) {
+                 recording: Bool = false, remoteSwitch: Bool = true, recent: [History.Entry] = [],
+                 showEarlier: Bool = false) {
         previewing = true
+        self.recent = recent
+        self.showEarlier = showEarlier
         self.remoteSwitch = remoteSwitch
         self.link = link
         self.last = last

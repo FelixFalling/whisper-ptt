@@ -7,7 +7,8 @@ struct Config {
     var server = ""
     var control = ""                // the desktop's remote switch; empty: one port above `server`
     var token = ""
-    var key = "alt_r"
+    // "key" in mac.json: one key name, or a list of them; holding any one dictates.
+    var keys = ["alt_r"]
     var minDuration = 0.35          // shorter presses are ignored
     var language = "en"
     var initialPrompt = ""
@@ -25,6 +26,9 @@ struct Config {
     var transcribeTimeout = 120.0
     var sounds = true
     var restoreClipboard = true     // put back what was on the clipboard after pasting
+    // How many dictations the history keeps (History.url), for copying one again from the
+    // menu. 0 keeps none and deletes the file.
+    var historySize = 200
 
     static let url = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/whisper-ptt/mac.json")
@@ -44,7 +48,11 @@ struct Config {
         read("server", &cfg.server)
         read("control", &cfg.control)
         read("token", &cfg.token)
-        read("key", &cfg.key)
+        if let one = json["key"] as? String {
+            cfg.keys = [one]
+        } else if let many = json["key"] as? [String], !many.isEmpty {
+            cfg.keys = many
+        }
         read("min_duration", &cfg.minDuration)
         read("language", &cfg.language)
         read("initial_prompt", &cfg.initialPrompt)
@@ -58,6 +66,7 @@ struct Config {
         read("transcribe_timeout", &cfg.transcribeTimeout)
         read("sounds", &cfg.sounds)
         read("restore_clipboard", &cfg.restoreClipboard)
+        read("history_size", &cfg.historySize)
 
         if cfg.server.isEmpty || cfg.server.contains("YOUR-DESKTOP") || URL(string: cfg.server)?.host == nil {
             return (cfg, "Add the desktop's address as \"server\" in mac.json")
@@ -107,5 +116,10 @@ struct TriggerKey {
         case "shift", "shift_l": return TriggerKey(keyCode: 56, flag: 0x02, label: "left ⇧ Shift")
         default: return nil
         }
+    }
+
+    /// "right ⌥ Option or right ⌘ Command", for the menu and the welcome window.
+    static func describe(_ keys: [TriggerKey]) -> String {
+        keys.map(\.label).joined(separator: " or ")
     }
 }

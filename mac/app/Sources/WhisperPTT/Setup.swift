@@ -13,7 +13,7 @@ struct SetupView: View {
             Text("Welcome to Whisper PTT")
                 .font(.system(size: 20, weight: .semibold))
                 .padding(.top, 10)
-            Text("Hold \(d.key.label), speak, and let go. Your desktop's graphics card turns it into text, and it appears wherever you are typing.")
+            Text("Hold \(d.keyLabel), speak, and let go. Your desktop's graphics card turns it into text, and it appears wherever you are typing.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

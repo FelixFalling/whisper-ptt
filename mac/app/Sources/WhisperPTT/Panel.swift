@@ -21,6 +21,7 @@ struct Panel: View {
                 Separator()
                 lastDictation(last)
             }
+            earlierDictations
             Separator()
             HoverBox {
                 HStack {
@@ -37,6 +38,9 @@ struct Panel: View {
                                         configuration: NSWorkspace.OpenConfiguration())
             }
             MenuItem("Show Log") { NSWorkspace.shared.open(Log.url) }
+            if !d.recent.isEmpty {
+                MenuItem("Clear Dictation History…") { d.clearHistory() }
+            }
             Separator()
             MenuItem("Quit Whisper PTT", shortcut: "⌘Q") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
@@ -75,7 +79,7 @@ struct Panel: View {
         if d.recording { return "Listening…" }
         if d.busy > 0 { return "Transcribing…" }
         if !d.missing.isEmpty { return "Needs your permission" }
-        return "Hold \(d.key.label) to talk"
+        return "Hold \(d.keyLabel) to talk"
     }
 
     @ViewBuilder
@@ -131,6 +135,48 @@ struct Panel: View {
                   detail: d.switching.map { $0 ? "Switching on…" : "Switching off…" } ?? detail,
                   isOn: Binding(get: { d.desktopOn }, set: { d.setDesktop($0) }))
             .disabled(d.switching != nil)
+    }
+
+    /// The kept dictations other than the one shown above, each copied again with a click.
+    /// After a restart, when there is no "last dictation" yet, all of them.
+    @ViewBuilder
+    private var earlierDictations: some View {
+        let earlier = d.last == nil ? d.recent : Array(d.recent.dropFirst())
+        if !earlier.isEmpty {
+            if d.last == nil { Separator() }
+            DisclosureGroup(isExpanded: $d.showEarlier) {
+                ForEach(earlier) { entry in
+                    Button { d.copy(entry) } label: { earlierRow(entry) }
+                        .buttonStyle(RowStyle())
+                }
+            } label: {
+                Text(d.last == nil ? "Recent dictations" : "Earlier dictations")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+        }
+    }
+
+    private func earlierRow(_ entry: History.Entry) -> some View {
+        let copied = d.copiedEntry == entry.id
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(entry.at, format: .dateTime.weekday(.abbreviated).hour().minute())
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                if !entry.typed {
+                    Text("Not pasted").font(.system(size: 11)).foregroundStyle(.orange)
+                }
+                Spacer()
+                Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11))
+                    .foregroundStyle(copied ? Color.green : Color.secondary)
+            }
+            Text(entry.text)
+                .font(.system(size: 12))
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+        }
     }
 
     private func lastDictation(_ last: Dictation.Result) -> some View {

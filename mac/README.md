@@ -42,13 +42,21 @@ Click the waveform in the menu bar.
 | **Whisper on _desktop name_** | Turns Whisper on or off at the desktop, as the Whisper button in its own menu does. Switching on takes a few seconds ("Starting…"). If the desktop is asleep, shut down or off Tailscale, the row reads "Desktop not reachable" and has no switch; click it to look again. |
 | **Cleanup** | On: the desktop fixes grammar and removes filler words. Off: your words as spoken. This switch only affects the Mac's dictations; the desktop's own Cleanup switch stays as it is. |
 | **Last dictation** | Click it to copy the text again, for when it was pasted in the wrong place. |
+| **Earlier dictations** | The dictations kept before it (after a restart, **Recent dictations**); click one to copy it again. "Not pasted" marks text that could not be pasted. |
+| **Clear Dictation History…** | Deletes every kept dictation on this Mac, after asking. |
 | **Open at Login** | Starts the app when you log in. |
 | **Settings File…** | Opens `~/.config/whisper-ptt/mac.json`. |
 | **Show Log** | Opens `~/Library/Logs/Whisper PTT.log`. It records timings, not what you said. |
 
-The menu bar icon changes while it works: a microphone while you talk, a speech bubble while
-it transcribes, a slashed waveform when Whisper is off, and a badge when it needs a
-permission.
+The menu bar icon changes while it works: a microphone while you talk, a speech bubble that
+fills with dots and empties again while it transcribes, then for three seconds how it ended
+(a check mark when the text was pasted, a slashed microphone when nothing was heard, a
+warning sign when it failed). A slashed waveform means Whisper is off, and a badge that it
+needs a permission.
+
+The app keeps your dictations in `~/Library/Application Support/Whisper PTT/history.jsonl`,
+readable by you only: the last 200 unless `history_size` says otherwise (`0` keeps none).
+The desktop keeps its own dictations; the Mac's are not sent there.
 
 When Whisper is off at the desktop or the desktop is unreachable, the app transcribes on
 this Mac without cleanup. The Mac can switch Whisper on at a desktop that is up; it cannot
@@ -72,6 +80,10 @@ make mac-install MAC=<ssh host of the Mac>   # also replaces /Applications/Whisp
 ```
 
 On the Mac itself: `mac/app/build.sh` (or `build.sh --install`).
+
+`make mac-test MAC=<ssh host>` compiles `mac/app/Tests/main.swift` on the Mac with the app's
+own key watcher, settings and history code, and checks them with synthetic key events and a
+throwaway history file.
 
 | File | What is in it |
 | --- | --- |
@@ -148,7 +160,10 @@ background microphone: stay with the Terminal way, or use the app.
 after changing it.
 
 - `key`: right Option is `alt_r`; right Command is `cmd_r`. Also `ctrl_r`, `shift_r`, and
-  the left keys (`alt_l`, `cmd_l`, ...).
+  the left keys (`alt_l`, `cmd_l`, ...). The app also takes a list, such as
+  `["alt_r", "cmd_r"]`: hold any one of them. A dictation ends when the last is let go.
+- App only: `history_size`, how many dictations the menu keeps for copying again (default
+  200; 0 keeps none and deletes the history).
 - `initial_prompt`: names and jargon Whisper keeps getting wrong.
 - `fallback`: `false` to never transcribe on this Mac.
 - `server` and `token` connect it to the desktop. Keep the token private: it is the only

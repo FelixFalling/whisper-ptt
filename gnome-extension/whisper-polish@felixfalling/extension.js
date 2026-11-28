@@ -11,6 +11,7 @@
 //     command line or from the Mac.
 // So a switch flipped anywhere else shows here at once.
 import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
@@ -138,7 +139,7 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
         // Launched as an app, with the shell's launch context: an already open window then
         // comes to the front instead of a "Dictation History is ready" notification.
         menu.addAction('Dictation History', () => this._launch(() => {
-            const app = Gio.DesktopAppInfo.new(HISTORY_APP) ?? Gio.AppInfo.create_from_commandline(
+            const app = GioUnix.DesktopAppInfo.new(HISTORY_APP) ?? Gio.AppInfo.create_from_commandline(
                 HISTORY_WINDOW, 'Dictation History', Gio.AppInfoCreateFlags.NONE);
             app.launch([], global.create_app_launch_context(0, -1));
         }));
@@ -149,7 +150,7 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
         }));
         // The settings window (the settings file stays one click away inside it).
         menu.addAction('Settings', () => this._launch(() => {
-            const app = Gio.DesktopAppInfo.new(SETTINGS_APP) ?? Gio.AppInfo.create_from_commandline(
+            const app = GioUnix.DesktopAppInfo.new(SETTINGS_APP) ?? Gio.AppInfo.create_from_commandline(
                 SETTINGS_WINDOW, 'Whisper Settings', Gio.AppInfoCreateFlags.NONE);
             app.launch([], global.create_app_launch_context(0, -1));
         }));

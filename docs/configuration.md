@@ -33,6 +33,16 @@ JSON requires double quotes and does not allow comments or trailing commas. Edit
 }
 ```
 
+## Trigger key
+
+`key` is the key you hold to dictate, as a Linux key name (`KEY_RIGHTCTRL`, `KEY_F18`, `KEY_PAUSE`). It can also be a list, such as `["KEY_F18", "KEY_PAUSE"]`: any one of them starts a dictation, and it ends when the last one held is let go.
+
+The key still reaches the focused application, so choose one that does nothing there when held. Right Ctrl is a modifier, so a press used for a shortcut is cancelled as soon as the other key goes down. Pause and Scroll Lock do nothing in GNOME applications. F13 to F24 are on no ordinary keyboard and suit a foot pedal or a remapped key; avoid F13 (GNOME opens Settings with it) and F20 (it mutes the microphone). F1 to F12 repeat into the focused application while held.
+
+## Dictation history
+
+Every dictation's final text is kept in `~/.local/state/whisper-ptt/history.jsonl` (readable by you only), including one that could not be typed. Copy one again from **Recent Dictations** in the Whisper menu, from the **Dictation History** window (in the Whisper menu and the app grid, with search and Clear History), or see them with `whisper-ptt history [N]`. `history_size` (default `200`) is how many are kept; `0` keeps none.
+
 ## Form entries
 
 `short_entry_min_words` counts the final output's words across the entire recording, independently of whether cleanup is enabled:

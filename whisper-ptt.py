@@ -118,6 +118,9 @@ DEFAULTS = {
     "notify_progress": True,
     "notify_timeout_ms": 1500,
     "trailing_space": True,
+    # How many dictations to keep in the history (HISTORY_PATH), for copying one again from
+    # the GNOME menu or the history window after it went to the wrong place. 0 keeps none.
+    "history_size": 200,
     # Omit the final period below this word count; 0 disables the rule.
     "short_entry_min_words": 4,
     # Long dictations are transcribed and polished sentence by sentence while he is still
@@ -175,7 +178,7 @@ DEFAULTS = {
 NULLABLE = frozenset({"language", "initial_prompt", "microphone", "polish_prompt", "control_port"})
 # Counts and ports, which have no fractions; the other numbers are durations and ratios.
 WHOLE = frozenset({"beam_size", "server_port", "notify_timeout_ms", "short_entry_min_words",
-                   "polish_min_words"})
+                   "polish_min_words", "history_size"})
 
 
 def _setting(name, value):
@@ -188,6 +191,10 @@ def _setting(name, value):
         return isinstance(value, str) or number, value
     if name == "control_port":
         return type(value) is int and 0 < value < 65536, value
+    if name == "key":                    # one key name, or a list of them: any one triggers
+        if isinstance(value, list):
+            return bool(value) and all(isinstance(v, str) and v for v in value), value
+        return isinstance(value, str) and bool(value), value
     if isinstance(default, bool):
         return isinstance(value, bool), value
     if isinstance(default, (int, float)):
@@ -230,6 +237,11 @@ def load_config():
         log("config: beam_size must be at least 1; using 1")
         cfg["beam_size"] = 1
     return cfg
+
+
+def trigger_names(cfg):
+    """The trigger key setting as a list of names, whether it holds one name or several."""
+    return [cfg["key"]] if isinstance(cfg["key"], str) else list(cfg["key"])
 
 
 _log_lock = threading.Lock()
@@ -297,7 +309,9 @@ class Status:
     again when it was typed into the wrong window.
 
     state is "starting", "idle", "recording" or "working"; note is a problem worth showing
-    ("Microphone not connected") until a dictation goes through again.
+    ("Microphone not connected") until a dictation goes through again. result is how the
+    last dictation ended, "typed", "nothing" (nothing heard) or "failed", at result_at: the
+    top bar shows it for a moment, so every dictation visibly ends one way or another.
     """
 
     def __init__(self, path=None):
@@ -309,7 +323,7 @@ class Status:
         self._written = False           # this run has replaced the previous run's file
         self._warned = False
         self.fields = {"state": "starting", "note": "", "microphone": "", "last": "",
-                       "last_at": 0}
+                       "last_at": 0, "result": "", "result_at": 0}
 
     def adopt_last(self):
         """Carries the last dictation over from the previous run, so restarting the
@@ -352,6 +366,117 @@ class Status:
 
 
 STATUS = Status()
+
+
+# ------------------------------------------------------------------ dictation history
+HISTORY_PATH = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") \
+    / "whisper-ptt" / "history.jsonl"
+
+
+class History:
+    """Every dictation's final text, one JSON object per line, newest last, for the GNOME
+    menu and the history window: {"at": unix time, "text": ..., "typed": false if typing
+    failed}. The file is this user's alone (it is what he said) and holds at most `keep`
+    entries. Only this service writes it: Clear History asks it to (history.clear, beside
+    the file), so a clear can never race an append or a trim.
+    """
+
+    def __init__(self, path=HISTORY_PATH):
+        self.path = path
+        self.clear_request = path.with_name("history.clear")
+        self._lock = threading.Lock()
+        self._lines = None              # how many lines the file has, once counted
+
+    def add(self, text, keep, typed=True):
+        if keep <= 0 or not text:
+            return
+        line = json.dumps({"at": int(time.time()), "text": text, "typed": typed},
+                          ensure_ascii=False) + "\n"
+        with self._lock:
+            try:
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if self._lines is None:
+                    self._lines = len(self._read())
+                fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as f:
+                    f.write(line)
+                self._lines += 1
+                if self._lines > keep:
+                    self._write(self._read()[-keep:])
+            except OSError as exc:      # the history is a convenience; dictation goes on
+                log(f"cannot write {self.path}: {exc}")
+
+    def enforce(self, keep):
+        """At start: a lowered history_size takes effect at once, and 0 deletes the file.
+        Before, the file was only ever trimmed while adding, so turning the history off
+        left everything already in it on disk."""
+        with self._lock:
+            try:
+                if keep <= 0:
+                    self.path.unlink(missing_ok=True)
+                    self._lines = 0
+                else:
+                    lines = self._read()
+                    if len(lines) > keep:
+                        self._write(lines[-keep:])
+                    else:
+                        self._lines = len(lines)
+            except OSError as exc:
+                log(f"cannot tidy {self.path}: {exc}")
+
+    def clear(self):
+        with self._lock:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._write([])
+
+    def _read(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                return f.readlines()
+        except FileNotFoundError:
+            return []
+
+    def _write(self, lines):
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        os.replace(tmp, self.path)
+        self._lines = len(lines)
+
+    def recent(self, count):
+        """The newest `count` entries, newest first. Lines that do not parse are skipped."""
+        try:
+            lines = self._read()
+        except OSError:
+            return []
+        entries = []
+        for line in reversed(lines):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("text"), str):
+                entries.append(entry)
+                if len(entries) >= count:
+                    break
+        return entries
+
+
+def history_clear_watch():
+    """Carries out Clear History (`whisper-ptt history --clear` leaves history.clear): the
+    history file is emptied and the last dictation forgotten, so the menu's Copy item does
+    not offer it again. Checked once a second; a stat costs nothing."""
+    while True:
+        time.sleep(1)
+        if HISTORY.clear_request.exists():
+            HISTORY.clear()
+            STATUS.update(last="", last_at=0)
+            HISTORY.clear_request.unlink(missing_ok=True)
+            log("dictation history cleared")
+
+
+HISTORY = History()
 
 
 # ------------------------------------------------------------------ notifications
@@ -614,10 +739,10 @@ class Keyboard:
 class Typer:
     """Types text, but never while a modifier key is physically held.
 
-    Right Ctrl is the trigger, and the compositor combines modifiers across keyboards:
-    typing "w" while any Ctrl is down is Ctrl+W (and the foot pedal is a held Left Ctrl, via
+    Right Ctrl can be the trigger, and the compositor combines modifiers across keyboards:
+    typing "w" while any Ctrl is down is Ctrl+W (the foot pedal used to be a held Ctrl, via
     keyd). Pressing the trigger again before the last dictation finished typing used to do
-    exactly that. Every character now waits until no modifier is down anywhere
+    exactly that. Every trigger key counts as held here too, so nothing is typed under one. Every character now waits until no modifier is down anywhere
     (Devices.wait_free), so at most one key can overlap a fresh press.
     """
 
@@ -685,7 +810,8 @@ class Devices:
     The trigger key comes only from devices that have it. Any OTHER key or button pressed,
     or the wheel turned, while the trigger is held cancels the dictation, so Right Ctrl
     still works for shortcuts (Ctrl+C held a moment used to record you and type whatever it
-    heard). Devices were scanned once at startup, so a keyboard replugged or reconnected
+    heard). There can be several trigger keys (a foot pedal's and a keyboard's): any one
+    starts a dictation, and it ends when the last of them is let go. Devices were scanned once at startup, so a keyboard replugged or reconnected
     after sleep went deaf until a restart; now a rescan every few seconds picks it up. One
     selector loop replaces a thread per device (there were 26).
 
@@ -694,12 +820,13 @@ class Devices:
 
     RESCAN_EVERY = 5
 
-    def __init__(self, keycode, events):
-        self.keycode, self.events = keycode, events
+    def __init__(self, keycodes, events):
+        self.keycodes = frozenset([keycodes] if isinstance(keycodes, int) else keycodes)
+        self.events = events
         self.sel = selectors.DefaultSelector()
         self.watched = {}           # path -> (device, has the trigger key)
         self.skipped = set()        # not keyboards, or ours; forgotten once they vanish
-        self.blocking = MODIFIERS | {keycode}
+        self.blocking = MODIFIERS | self.keycodes
         self._held = {}             # path -> blocking keys down on that device
         self._held_lock = threading.Lock()
         self.free = threading.Event()       # set while none of them is down anywhere
@@ -720,7 +847,7 @@ class Devices:
                 self.skipped.add(path)
                 continue
             keys_only(dev)
-            has_trigger = self.keycode in keys
+            has_trigger = not self.keycodes.isdisjoint(keys)
             self.watched[path] = (dev, has_trigger)
             self.sel.register(dev.fd, selectors.EVENT_READ, path)
             self._set_held(path, self._down_now(dev))
@@ -781,7 +908,22 @@ class Devices:
         # Query the kernel, not cached events: a lost release must not leave
         # the microphone running indefinitely.
         for dev, has_trigger in list(self.watched.values()):
-            if has_trigger and self.keycode in self._down_now(dev):
+            if has_trigger and not self.keycodes.isdisjoint(self._down_now(dev)):
+                return True
+        return False
+
+    def _another_trigger_down(self, path, code):
+        """Whether a trigger other than this one is held: another key, or the same key on
+        another device. Not the key itself on its own device: re-pressed quickly, the kernel
+        already reports it down again, and its release was then ignored, so two dictations
+        ran together."""
+        for other, (dev, has_trigger) in list(self.watched.items()):
+            if not has_trigger:
+                continue
+            down = self._down_now(dev) & self.keycodes
+            if other == path:
+                down.discard(code)
+            if down:
                 return True
         return False
 
@@ -797,14 +939,19 @@ class Devices:
     # -- events
     def _dispatch(self, path, event, has_trigger):
         if event.type == ecodes.EV_REL:
-            if event.code in WHEEL and self.is_held(self.keycode):
+            if event.code in WHEEL and any(self.is_held(code) for code in self.keycodes):
                 self.events.put(("other", event.code))
             return
         if event.type != ecodes.EV_KEY or event.value == 2:       # 2 = autorepeat
             return
         if event.code in self.blocking:
             self._track(path, event.code, event.value == 1)
-        if event.code == self.keycode and has_trigger:
+        if event.code in self.keycodes and has_trigger:
+            # With two trigger keys down, letting go of one is not the end of the press.
+            # The kernel is asked rather than a count kept: a count would stay wrong after
+            # a lost release, and then no press would ever start a dictation again.
+            if event.value == 0 and self._another_trigger_down(path, event.code):
+                return
             self.events.put(("trigger", event.value))
         elif event.value == 1:
             self.events.put(("other", event.code))
@@ -827,8 +974,11 @@ class Devices:
                     if has_trigger:
                         log(f"device {dev.name} disconnected: {exc}")
                         # Unplugged mid-press, its release never comes: without this the
-                        # recording would never end.
-                        self.events.put(("lost", None))
+                        # recording would never end. Only when no trigger is held anywhere
+                        # else: a Bluetooth keyboard dropping out (which can send F18 or
+                        # Pause too) must not throw away a dictation held on the pedal.
+                        if not self.trigger_down():
+                            self.events.put(("lost", None))
             if time.monotonic() >= next_scan:
                 self.scan()
                 next_scan = time.monotonic() + self.RESCAN_EVERY
@@ -1695,31 +1845,41 @@ def dictate(cfg, holder, typer, job):
             text, note = maybe_polish(cfg, text)
             texts = [text]
         typed, ready = [], None
-        for text in format_dictation(texts, cfg["short_entry_min_words"]):
+        pieces = format_dictation(texts, cfg["short_entry_min_words"])
+        for text in pieces:
             if not text:
                 continue
             if ready is None:
                 ready = time.monotonic() - job.released
             if not typer.type((" " if typed else "") + text):
-                STATUS.update(note="Could not type the text: is /dev/uinput writable?")
-                notify(cfg, "Could not type the text", "Is /dev/uinput writable?", "critical")
+                # Kept whole, so it can be copied from the menu or the history instead.
+                whole = " ".join(typed + [text] + [rest for rest in pieces if rest])
+                HISTORY.add(whole, cfg["history_size"], typed=False)
+                STATUS.update(last=whole, last_at=int(time.time()), result="failed",
+                              result_at=time.time(),
+                              note="Could not type the text: is /dev/uinput writable?")
+                notify(cfg, "Could not type the text",
+                       "Is /dev/uinput writable? The text is in Dictation History.", "critical")
                 return
             typed.append(text)
     except Exception as exc:
         log(f"transcription failed: {exc}")
-        STATUS.update(note=explain(exc))
+        STATUS.update(note=explain(exc), result="failed", result_at=time.time())
         notify(cfg, "Dictation failed", explain(exc), "critical")
         after_failure(holder, exc)
         return
     after_success()
     if not typed:
         log(f"nothing recognised ({job.held:.1f}s audio)")
+        STATUS.update(result="nothing", result_at=time.time())
         notify(cfg, "…nothing heard", progress=True)
         return
     if cfg["trailing_space"]:
         typer.type(" ")
     text = " ".join(typed) + (" " if cfg["trailing_space"] else "")
-    STATUS.update(last=text.strip(), last_at=int(time.time()), note="")
+    STATUS.update(last=text.strip(), last_at=int(time.time()), note="", result="typed",
+                  result_at=time.time())
+    HISTORY.add(text.strip(), cfg["history_size"])
     done = time.monotonic() - job.released
     if job.session:
         raw = " ".join(said for said, _ in job.session.history if said)
@@ -1752,16 +1912,23 @@ def main():
     STATUS.adopt_last()
     STATUS.update(microphone=wanted_microphone(cfg) or "System default")
     log(f"microphone source: {wanted_microphone(cfg) or 'system default'}")
-    keycode = getattr(ecodes, cfg["key"], None)
-    if keycode is None:
-        log(f"unknown key {cfg['key']!r}")
+    names = trigger_names(cfg)
+    for name in names:
+        if not isinstance(getattr(ecodes, name, None), int):
+            log(f"unknown key {name!r}")
+    keycodes = {getattr(ecodes, name) for name in names
+                if isinstance(getattr(ecodes, name, None), int)}
+    if not keycodes:
         return 1
+    keys_said = " or ".join(name.replace("KEY_", "") for name in names)
     keep_running(notifier)
+    HISTORY.enforce(cfg["history_size"])
+    keep_running(history_clear_watch)
 
     events = queue.Queue()
-    devices = Devices(keycode, events)
+    devices = Devices(keycodes, events)
     if not devices.scan():
-        log(f"no input device emits {cfg['key']} yet; waiting for one "
+        log(f"no input device emits {keys_said} yet; waiting for one "
             "(does your user have access to input devices?)")
     keep_running(devices.run)
 
@@ -1817,7 +1984,7 @@ def main():
             notify(cfg, "Dictation ready", f"{missing} isn't plugged in, so the default "
                    "microphone will be used.")
         else:
-            notify(cfg, "Dictation ready", f"Hold {cfg['key'].replace('KEY_', '')} to talk",
+            notify(cfg, "Dictation ready", f"Hold {keys_said} to talk",
                    progress=True)
 
     if cfg["server"]:

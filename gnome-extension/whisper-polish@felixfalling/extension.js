@@ -15,6 +15,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Animation from 'resource:///org/gnome/shell/ui/animation.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
@@ -26,11 +27,41 @@ const CLI = GLib.build_filenamev([HOME, '.local', 'bin', 'whisper-ptt']);
 const CONFIG = GLib.build_filenamev([HOME, '.config', 'whisper-ptt', 'config.json']);
 const POLISH_STATE = GLib.build_filenamev([HOME, '.local', 'state', 'whisper-ptt', 'polish']);
 const STATUS = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'whisper-ptt', 'status.json']);
+const HISTORY = GLib.build_filenamev([GLib.get_user_state_dir(), 'whisper-ptt', 'history.jsonl']);
+const HISTORY_WINDOW = GLib.build_filenamev([HOME, '.local', 'bin', 'whisper-history']);
+const HISTORY_APP = 'io.github.felixfalling.WhisperHistory.desktop';
+const RECENT_COUNT = 10;
 
 const SYSTEMD = 'org.freedesktop.systemd1';
 const MANAGER_PATH = '/org/freedesktop/systemd1';
 const MIC_ICON = 'audio-input-microphone-symbolic';
+// Whisper's own icon, a waveform W, so it is never mistaken for GNOME's microphone
+// indicator. In the top bar it means Whisper is on: red while recording, a spinner while
+// transcribing, and gone when Whisper is off.
+const WHISPER_ICON = Gio.icon_new_for_string(GLib.build_filenamev([
+    GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]), 'icons', 'whisper-ptt-symbolic.svg']));
 const BUSY_ICON = 'content-loading-symbolic';
+// How long the top bar says how a dictation ended (a check when its text was typed).
+const OUTCOME_MS = 3000;
+const OUTCOMES = {
+    typed: {icon: 'object-select-symbolic', look: 'whisper-ptt-done', subtitle: 'Typed'},
+    nothing: {icon: 'microphone-disabled-symbolic', look: 'whisper-ptt-problem', subtitle: 'Nothing heard'},
+};
+
+// status.json as the drawing code expects it, whatever the file held: a damaged or
+// hand-edited file must not stop the button from drawing, or the top bar from following.
+function cleanStatus(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        return null;
+    const text = value => (typeof value === 'string' ? value : '');
+    const number = value => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+    return {
+        state: text(raw.state), note: text(raw.note), microphone: text(raw.microphone),
+        last: text(raw.last), last_at: number(raw.last_at),
+        result: text(raw.result), result_at: number(raw.result_at),
+        pid: Number.isInteger(raw.pid) ? raw.pid : null,
+    };
+}
 
 function cancelled(error) {
     return error?.matches?.(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED) ?? false;
@@ -59,11 +90,19 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
         this._switching = null;         // 'on' | 'off' | 'cleanup' while a command runs
 
         this._icon = this._addIndicator();
-        this._icon.iconName = MIC_ICON;
+        this._icon.gicon = WHISPER_ICON;
         this._icon.visible = false;
+        // Turns in the top bar while a dictation is transcribed and cleaned up.
+        this._spinner = new Animation.Spinner(16, {hideOnStop: true});
+        this._spinner.add_style_class_name('whisper-ptt-spinner');
+        this.add_child(this._spinner);
+        this._spinner.connect('notify::visible', () => this._syncIndicatorsVisible());
+        this._outcome = null;           // 'typed' or 'nothing' while the top bar says so
+        this._outcomeTimer = 0;
+        this._resultAt = null;          // the last result_at seen; null until the first read
 
         this._whisper = new QuickSettings.QuickMenuToggle({
-            title: 'Whisper', subtitle: 'Checking…', iconName: MIC_ICON, toggleMode: true,
+            title: 'Whisper', subtitle: 'Checking…', gicon: WHISPER_ICON, toggleMode: true,
         });
         this._cleanup = new QuickSettings.QuickToggle({
             title: 'Cleanup', subtitle: '', iconName: 'tools-check-spelling-symbolic', toggleMode: true,
@@ -85,12 +124,22 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
 
     _buildMenu() {
         const menu = this._whisper.menu;
-        menu.setHeader(MIC_ICON, 'Whisper', '');
+        menu.setHeader(WHISPER_ICON, 'Whisper', '');
         this._microphones = new PopupMenu.PopupSubMenuMenuItem('Microphone', true);
         this._microphones.icon.icon_name = MIC_ICON;
         menu.addMenuItem(this._microphones);
         this._copy = menu.addAction('Copy Last Dictation', () => this._copyLast(), 'edit-copy-symbolic');
+        this._recent = new PopupMenu.PopupSubMenuMenuItem('Recent Dictations', true);
+        this._recent.icon.icon_name = 'document-open-recent-symbolic';
+        menu.addMenuItem(this._recent);
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        // Launched as an app, with the shell's launch context: an already open window then
+        // comes to the front instead of a "Dictation History is ready" notification.
+        menu.addAction('Dictation History', () => this._launch(() => {
+            const app = Gio.DesktopAppInfo.new(HISTORY_APP) ?? Gio.AppInfo.create_from_commandline(
+                HISTORY_WINDOW, 'Dictation History', Gio.AppInfoCreateFlags.NONE);
+            app.launch([], global.create_app_launch_context(0, -1));
+        }));
         menu.addAction('Show Log', () => this._launch(() => {
             const app = Gio.AppInfo.create_from_commandline(
                 `${GLib.shell_quote(CLI)} logs --follow`, 'Whisper Log', Gio.AppInfoCreateFlags.NEEDS_TERMINAL);
@@ -102,8 +151,10 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
         }));
         // The microphones are looked up when the menu opens, not kept up to date all day.
         menu.connect('open-state-changed', (_menu, open) => {
-            if (open)
+            if (open) {
                 this._loadMicrophones();
+                this._loadRecent();
+            }
         });
     }
 
@@ -117,7 +168,10 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
     }
 
     _copyLast() {
-        const text = this._status?.last;
+        this._copyText(this._status?.last);
+    }
+
+    _copyText(text) {
         if (!text)
             return;
         St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
@@ -131,6 +185,41 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
             return GLib.SOURCE_REMOVE;
         });
         this._render();
+    }
+
+    // The newest dictations from the history file, read each time the menu opens.
+    _loadRecent() {
+        this._read(HISTORY, text => {
+            const list = this._recent.menu;
+            list.removeAll();
+            const entries = [];
+            for (const line of (text ?? '').split('\n').reverse()) {
+                try {
+                    const entry = JSON.parse(line);
+                    if (typeof entry?.text === 'string' && entry.text)
+                        entries.push(entry);
+                } catch {
+                    // an empty or half-written line
+                }
+                if (entries.length >= RECENT_COUNT)
+                    break;
+            }
+            if (!entries.length) {
+                const none = new PopupMenu.PopupMenuItem('No dictations yet');
+                none.setSensitive(false);
+                list.addMenuItem(none);
+                return;
+            }
+            const today = GLib.DateTime.new_now_local().format('%F');
+            for (const entry of entries) {
+                const when = GLib.DateTime.new_from_unix_local(entry.at ?? 0);
+                const time = when.format('%F') === today ? when.format('%-l:%M %p') : when.format('%b %-e');
+                const words = entry.text.length > 34 ? `${entry.text.slice(0, 33).trimEnd()}…` : entry.text;
+                const item = new PopupMenu.PopupMenuItem(`${time}   ${words}${entry.typed === false ? '  (not typed)' : ''}`);
+                item.connect('activate', () => this._copyText(entry.text));
+                list.addMenuItem(item);
+            }
+        });
     }
 
     _loadMicrophones() {
@@ -267,8 +356,48 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
             } catch {
                 return;                 // caught mid-replacement; the next event has it whole
             }
-            this._status = status && typeof status === 'object' ? status : null;
-            this._render();
+            this._setStatus(status);
+        });
+    }
+
+    _setStatus(raw) {
+        const status = cleanStatus(raw);
+        // A result with a time not seen before is a dictation that just ended. The first
+        // read only notes where things stand, so logging in shows no old result. "Not seen"
+        // rather than "later": one time from the future (a clock change, a hand-edited file)
+        // would otherwise have hidden every result after it until the next login.
+        const at = status?.result_at ?? 0;
+        if (this._resultAt !== null && at && at !== this._resultAt) {
+            if (status.result in OUTCOMES)
+                this._showOutcome(status.result);
+            else
+                this._clearOutcome();   // a failure must not hide behind the last check mark
+        }
+        if (at)
+            this._resultAt = at;
+        else
+            this._resultAt ??= 0;
+        this._status = status;
+        this._render();
+    }
+
+    _clearOutcome() {
+        if (this._outcomeTimer)
+            GLib.source_remove(this._outcomeTimer);
+        this._outcomeTimer = 0;
+        this._outcome = null;
+    }
+
+    _showOutcome(outcome) {
+        if (this._outcomeTimer)
+            GLib.source_remove(this._outcomeTimer);
+        this._outcome = outcome;
+        this._outcomeTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, OUTCOME_MS, () => {
+            this._outcomeTimer = 0;
+            this._outcome = null;
+            if (!this._dead)
+                this._render();
+            return GLib.SOURCE_REMOVE;
         });
     }
 
@@ -440,7 +569,7 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
         let status = unit === 'active' ? this._status : null;
         if (status && this._stalePid !== null && status.pid === this._stalePid)
             status = {state: 'starting'};
-        let subtitle = '', detail = null, icon = MIC_ICON, look = null;
+        let subtitle = '', detail = null, icon = WHISPER_ICON, look = null;
 
         if (unit === 'unknown') {
             subtitle = 'Unavailable';
@@ -460,11 +589,13 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
             icon = BUSY_ICON;
         } else if (status.state === 'recording') {
             subtitle = 'Listening…';
-            icon = 'media-record-symbolic';
+            icon = WHISPER_ICON;            // in red: whisper-ptt-recording
             look = 'whisper-ptt-recording';
         } else if (status.state === 'working') {
             subtitle = 'Transcribing…';
             icon = BUSY_ICON;
+        } else if (this._outcome) {
+            ({icon, look, subtitle} = OUTCOMES[this._outcome]);
         } else if (status.note) {
             subtitle = 'Needs attention';       // the button is narrow; the menu says what
             detail = status.note;
@@ -483,14 +614,24 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
         // is wrong. _switch takes one command at a time anyway.
         this._whisper.set({checked: on, subtitle: this._copied ? 'Copied' : subtitle});
         this._cleanup.set({
-            checked: this._polish,
+            // Blue only when it will act: with Whisper off there is nothing to clean up.
+            checked: on && this._polish,
             subtitle: !on ? 'Whisper off' : this._polish ? 'Rewrite' : 'As spoken',
             reactive: on && !this._switching,
         });
 
-        this._icon.visible = on;
-        this._icon.iconName = icon;
-        for (const name of ['whisper-ptt-recording', 'whisper-ptt-problem']) {
+        // Busy shows as the spinner instead of the icon.
+        const busy = on && icon === BUSY_ICON;
+        this._icon.visible = on && !busy;
+        if (busy)
+            this._spinner.play();
+        else
+            this._spinner.stop();
+        if (icon instanceof Gio.Icon)
+            this._icon.gicon = icon;
+        else
+            this._icon.iconName = icon;
+        for (const name of ['whisper-ptt-recording', 'whisper-ptt-problem', 'whisper-ptt-done']) {
             if (name === look)
                 this._icon.add_style_class_name(name);
             else
@@ -498,7 +639,7 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
         }
 
         const microphone = status?.microphone || '';
-        this._whisper.menu.setHeader(MIC_ICON, 'Whisper', detail ?? subtitle);
+        this._whisper.menu.setHeader(WHISPER_ICON, 'Whisper', detail ?? subtitle);
         this._microphones.label.text = microphone ? `Microphone: ${microphone}` : 'Microphone';
         this._microphones.setSensitive(unit !== 'unknown');
         const last = this._status?.last || '';
@@ -517,11 +658,11 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
     destroy() {
         this._dead = true;
         this._cancel.cancel();
-        for (const id of [this._retry, this._retryUnit, this._copied]) {
+        for (const id of [this._retry, this._retryUnit, this._copied, this._outcomeTimer]) {
             if (id)
                 GLib.source_remove(id);
         }
-        this._retry = this._retryUnit = this._copied = 0;
+        this._retry = this._retryUnit = this._copied = this._outcomeTimer = 0;
         this._monitors.forEach(monitor => monitor.cancel());
         this._monitors = [];
         const bus = this._bus;

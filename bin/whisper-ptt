@@ -2,7 +2,8 @@
 # Toggle / inspect the push-to-talk dictation service.
 #   whisper-ptt off      stop it now (frees ~1.4GB VRAM), comes back at next login
 #   whisper-ptt on       start it now
-#   whisper-ptt toggle   flip whichever it currently is
+#   whisper-ptt toggle [--notify]
+#                        flip whichever it currently is (--notify: say so on screen, for a pedal)
 #   whisper-ptt status   state + VRAM it is holding
 #   whisper-ptt disable  stop AND do not start at login
 #   whisper-ptt enable   start at login again
@@ -16,10 +17,35 @@
 #                        speed and accuracy on the GPU with spoken test sentences
 #   whisper-ptt type-test [ms]
 #                        type a known line into the focused app, to check a speed
+#   whisper-ptt history [N] [--window] [--clear]
+#                        the last N dictations (default 10), the Dictation History window,
+#                        or empty the history (and forget the last dictation)
 #   whisper-ptt polish on|off|toggle|status [--quiet]
-#                        grammar cleanup by the local model (on unless turned off)
+#                        grammar cleanup by the local model (on unless turned off).
+#                        toggle does nothing while dictation is off, like the GNOME button
 set -euo pipefail
 U=whisper-ptt.service
+
+# Turning dictation off also unloads the cleanup model, as the GNOME switch and the Mac's
+# remote switch do. Before, `off` stopped only Whisper and left the 9 GB cleanup model on the
+# graphics card for polish_keep_alive. In the background: Ollama can take a moment.
+unload_cleanup() {
+  local request
+  request=$(python3 -c "
+import json, pathlib
+c = json.loads((pathlib.Path.home() / '.config/whisper-ptt/config.json').read_text())
+print(c.get('ollama_url', 'http://127.0.0.1:11434').rstrip('/') + '/api/generate')
+print(json.dumps({'model': c.get('polish_model', 'qwen3:14b'), 'keep_alive': 0}))" 2>/dev/null) || return 0
+  curl -s -o /dev/null --max-time 20 "${request%%$'\n'*}" -d "${request#*$'\n'}" >/dev/null 2>&1 &
+}
+
+# Starting and restarting count as on, as in the GNOME menu: the service is coming up.
+running() {
+  case "$(systemctl --user is-active "$U" 2>/dev/null)" in
+    active|activating|reloading) return 0 ;;
+  esac
+  return 1
+}
 
 vram() {
   local pid; pid=$(systemctl --user show "$U" -p MainPID --value 2>/dev/null || echo 0)
@@ -29,7 +55,7 @@ vram() {
 }
 
 case "${1:-status}" in
-  off|stop)    systemctl --user stop "$U";    echo "dictation OFF (VRAM released)" ;;
+  off|stop)    systemctl --user stop "$U"; unload_cleanup; echo "dictation OFF (VRAM released)" ;;
   on|start)    systemctl --user start "$U";   echo "dictation ON (ready in a few seconds)" ;;
   restart)     systemctl --user restart "$U"; echo "dictation restarted (settings reloaded)" ;;
   logs)        shift
@@ -47,6 +73,15 @@ case "${1:-status}" in
                echo "run 'whisper-ptt restart' to apply" ;;
   polish)      STATE="$HOME/.local/state/whisper-ptt/polish"; mkdir -p "$(dirname "$STATE")"
                CUR=$(cat "$STATE" 2>/dev/null || echo on)
+               RUNNING=no; running && RUNNING=yes
+               # A foot pedal toggles this. With dictation off there is nothing to clean up,
+               # and the GNOME Cleanup button cannot be pressed then either.
+               if [ "${2:-}" = toggle ] && [ "$RUNNING" = no ]; then
+                 [ "${3:-}" != --quiet ] && notify-send -a whisper-ptt -e -t 2000 \
+                   "Whisper is off" "Cleanup stays ${CUR^^}. Turn Whisper on to change it." 2>/dev/null || true
+                 echo "dictation is off; polish stays $CUR" >&2
+                 exit 1
+               fi
                case "${2:-status}" in
                  on|off) echo "$2" > "$STATE" ;;
                  toggle) if [ "$CUR" = on ]; then echo off > "$STATE"; else echo on > "$STATE"; fi ;;
@@ -54,7 +89,9 @@ case "${1:-status}" in
                  *) echo "usage: whisper-ptt polish on|off|toggle|status"; exit 2 ;;
                esac
                MODE=$(cat "$STATE" 2>/dev/null || echo on)
-               if [ "$MODE" = on ] && [ "${2:-status}" != status ]; then
+               # The model is only warmed for a running service: warmed for nothing, it held
+               # the graphics card for polish_keep_alive with dictation off.
+               if [ "$MODE" = on ] && [ "${2:-status}" != status ] && [ "$RUNNING" = yes ]; then
                  # load the model now so the next dictation does not wait for it
                  # The address, model and keep-alive come from the settings (they were fixed
                  # here, so a changed ollama_url was warmed at the wrong place).
@@ -69,8 +106,77 @@ print(json.dumps({'model': c.get('polish_model', 'qwen3:14b'), 'keep_alive': c.g
                fi
                # --quiet: the top-bar switch shows the state itself, so no banner
                [ "${2:-status}" != status ] && [ "${3:-}" != --quiet ] && notify-send -a whisper-ptt -e -t 2000 \
-                 "Polish ${MODE^^}" "$( [ "$MODE" = on ] && echo 'Grammar gets cleaned up' || echo 'Typed as spoken')" 2>/dev/null || true
+                 "Cleanup ${MODE^^}" "$( [ "$MODE" = on ] && echo 'Grammar gets cleaned up' || echo 'Typed as spoken')" 2>/dev/null || true
                echo "polish: $MODE" ;;
+  history)     COUNT=10; ACTION=list
+               for arg in "${@:2}"; do
+                 case "$arg" in
+                   --window) ACTION=window ;;
+                   --clear) ACTION=clear ;;
+                   *[!0-9]*|''|0) echo 'usage: whisper-ptt history [N] [--window] [--clear]  (N at least 1)' >&2; exit 2 ;;
+                   *) COUNT="$arg" ;;
+                 esac
+               done
+               STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/whisper-ptt"
+               case "$ACTION" in
+                 window) exec "$HOME/.local/share/whisper-ptt/bin/whisper-history" ;;
+                 clear)
+                   # The service owns the file: it is asked, so a clear never races its writes.
+                   if running; then
+                     mkdir -p "$STATE_DIR"; : > "$STATE_DIR/history.clear"
+                     for _ in $(seq 50); do
+                       [ -e "$STATE_DIR/history.clear" ] || { echo "Dictation history cleared."; exit 0; }
+                       sleep 0.1
+                     done
+                     echo "Whisper has not cleared the history yet; it will as soon as it can." >&2; exit 1
+                   fi
+                   python3 - "$STATE_DIR" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/whisper-ptt/status.json" <<'PY'
+import json, os, sys
+from pathlib import Path
+state, status = Path(sys.argv[1]), Path(sys.argv[2])
+def write(path, text):
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+if (state / "history.jsonl").exists():
+    write(state / "history.jsonl", "")
+(state / "history.clear").unlink(missing_ok=True)
+try:
+    fields = json.loads(status.read_text())
+    fields.update(last="", last_at=0)
+    write(status, json.dumps(fields))
+except (OSError, ValueError, AttributeError):
+    pass                    # no status yet: the service is not running and never was
+PY
+                   echo "Dictation history cleared." ;;
+                 list)
+                   exec python3 - "$COUNT" "$STATE_DIR/history.jsonl" <<'PY'
+import datetime, json, sys
+from pathlib import Path
+try:
+    lines = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
+except FileNotFoundError:
+    sys.exit("No dictations kept yet.")
+entries = []
+for line in reversed(lines):
+    if len(entries) >= int(sys.argv[1]):
+        break
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(entry, dict) and isinstance(entry.get("text"), str):
+        entries.append(entry)
+if not entries:
+    sys.exit("No dictations kept yet.")
+for entry in reversed(entries):
+    when = datetime.datetime.fromtimestamp(entry.get("at", 0)).strftime("%a %b %d %I:%M %p")
+    print(f"{when}{'  (not typed)' if entry.get('typed') is False else ''}\n  {entry['text']}\n")
+PY
+                   ;;
+               esac ;;
   mic)         exec "$HOME/.local/share/whisper-ptt/venv/bin/python" \
                  "$HOME/.local/share/whisper-ptt/whisper-ptt.py" mic "${@:2}" ;;
   test)        "$HOME/.local/share/whisper-ptt/venv/bin/python" -m unittest discover \
@@ -79,10 +185,16 @@ print(json.dumps({'model': c.get('polish_model', 'qwen3:14b'), 'keep_alive': c.g
                  "$HOME/.local/share/whisper-ptt/tests/bench.py" "${@:2}" ;;
   type-test)   "$HOME/.local/share/whisper-ptt/venv/bin/python" \
                  "$HOME/.local/share/whisper-ptt/tests/typetest.py" "${@:2}" ;;
-  toggle)      if systemctl --user is-active --quiet "$U"; then
-                 systemctl --user stop "$U"; echo "dictation OFF"
-               else systemctl --user start "$U"; echo "dictation ON"; fi ;;
-  disable)     systemctl --user disable --now "$U"; echo "dictation OFF and disabled at login" ;;
+  toggle)      if running; then
+                 systemctl --user stop "$U"; unload_cleanup; echo "dictation OFF"
+                 TITLE="Whisper OFF"; BODY="Dictation keys do nothing until it is on again"
+               else
+                 systemctl --user start "$U"; echo "dictation ON"
+                 TITLE="Whisper ON"; BODY="Ready in a few seconds"
+               fi
+               [ "${2:-}" = --notify ] && notify-send -a whisper-ptt -e -t 2000 "$TITLE" "$BODY" 2>/dev/null
+               true ;;
+  disable)     systemctl --user disable --now "$U"; unload_cleanup; echo "dictation OFF and disabled at login" ;;
   enable)      systemctl --user enable --now "$U";  echo "dictation ON and enabled at login" ;;
   status|*)
     printf 'state   : %s (%s at login)\n' \

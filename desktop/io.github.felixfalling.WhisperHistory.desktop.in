@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dictation History
+Comment=Every Whisper dictation, to search and copy again
+Exec=@BIN@/whisper-history
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;GNOME;GTK;
+Keywords=whisper;dictation;transcript;speech;copy;history;
+StartupNotify=true

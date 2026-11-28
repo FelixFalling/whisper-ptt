@@ -7,6 +7,11 @@ link() { mkdir -p "$(dirname "$2")"; ln -sfn "$1" "$2"; echo "linked $2"; }
 link "$R/bin/whisper-ptt" "$HOME/.local/bin/whisper-ptt"
 link "$R/systemd/whisper-ptt.service" "$HOME/.config/systemd/user/whisper-ptt.service"
 link "$R/systemd/whisper-ptt-control.service" "$HOME/.config/systemd/user/whisper-ptt-control.service"
+link "$R/bin/whisper-history" "$HOME/.local/bin/whisper-history"
+mkdir -p "$HOME/.local/share/applications"
+sed "s|@BIN@|$HOME/.local/bin|" "$R/desktop/io.github.felixfalling.WhisperHistory.desktop.in" \
+    > "$HOME/.local/share/applications/io.github.felixfalling.WhisperHistory.desktop"
+echo "wrote ~/.local/share/applications/io.github.felixfalling.WhisperHistory.desktop"
 link "$R/gnome-extension/whisper-polish@felixfalling" \
      "$HOME/.local/share/gnome-shell/extensions/whisper-polish@felixfalling"
 if [ ! -f "$HOME/.config/whisper-ptt/config.json" ]; then

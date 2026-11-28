@@ -36,6 +36,8 @@ W.POLISH_STATE = Path(tempfile.mkdtemp()) / "polish"
 CFG = {**W.DEFAULTS, "min_duration": 0.05, "notify": False, "server_token": "t0ken",
        "server_port": 0, "polish": False, "ollama_url": "http://127.0.0.1:9",
        "transcribe_while_talking": False, "require_desktop_session": False}
+# Dictations made by these tests must never land in the real history.
+W.HISTORY = W.History(Path(tempfile.mkdtemp(prefix="whisper-ptt-test-")) / "history.jsonl")
 SR = W.SAMPLE_RATE
 DECODE = {v: k for k, v in W.KEYMAP.items()}
 
@@ -549,6 +551,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg["polish_keep_alive"], 300)
         self.assertEqual((cfg["key"], cfg["model"]), (W.DEFAULTS["key"], W.DEFAULTS["model"]))
 
+    def test_the_trigger_can_be_one_key_or_several(self):
+        cfg, logged = self.load(json.dumps({"key": ["KEY_F18", "KEY_PAUSE"]}))
+        self.assertEqual((logged, W.trigger_names(cfg)), ("", ["KEY_F18", "KEY_PAUSE"]))
+        cfg, _ = self.load(json.dumps({"key": "KEY_F9"}))
+        self.assertEqual(W.trigger_names(cfg), ["KEY_F9"])
+        for bad in ([], ["KEY_F18", 3], "", 5):
+            cfg, logged = self.load(json.dumps({"key": bad}))
+            self.assertEqual(cfg["key"], W.DEFAULTS["key"], bad)
+            self.assertIn("key", logged)
+
     def test_an_unknown_setting_is_called_out_as_a_likely_typo(self):
         cfg, logged = self.load(json.dumps({"polsih": True}))
         self.assertIn("polsih", logged)
@@ -659,6 +671,93 @@ class StatusTests(unittest.TestCase):
             status.update(busy=1)
         self.assertEqual(status.fields["state"], "working")
         self.assertEqual(log.call_count, 1, "say it once, not on every change")
+
+
+class HistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "state" / "history.jsonl"
+        self.orig, W.HISTORY = W.HISTORY, W.History(self.path)
+
+    def tearDown(self):
+        W.HISTORY = self.orig
+
+    def test_a_dictation_is_kept_privately_newest_first(self):
+        for text in ("one", "two", "three"):
+            W.HISTORY.add(text, keep=10)
+        self.assertEqual([e["text"] for e in W.HISTORY.recent(2)], ["three", "two"])
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.path.parent).st_mode & 0o777, 0o700)
+
+    def test_it_keeps_exactly_the_newest(self):
+        for number in range(15):
+            W.HISTORY.add(str(number), keep=10)
+        self.assertEqual(len(self.path.read_text().splitlines()), 10)
+        self.assertEqual(W.HISTORY.recent(1)[0]["text"], "14")
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+
+    # BUG (review): a lowered history_size, or 0, left the old entries on disk.
+    def test_a_lowered_size_or_zero_takes_effect_at_start(self):
+        for number in range(8):
+            W.HISTORY.add(str(number), keep=10)
+        W.History(self.path).enforce(3)
+        self.assertEqual([e["text"] for e in W.HISTORY.recent(10)], ["7", "6", "5"])
+        W.History(self.path).enforce(0)
+        self.assertFalse(self.path.exists())
+
+    # BUG (review): Clear History did nothing, and the menu still offered the last text.
+    def test_a_clear_request_empties_the_history_and_forgets_the_last_text(self):
+        W.HISTORY.add("private", keep=10)
+        status = W.Status()
+        status.update(last="private", last_at=5)
+        W.HISTORY.clear_request.write_text("")
+        with patch.object(W, "STATUS", status), patch.object(W, "log"), \
+                patch.object(W.time, "sleep", side_effect=[None, StopIteration]):
+            with self.assertRaises(StopIteration):
+                W.history_clear_watch()
+        self.assertEqual(self.path.read_text(), "")
+        self.assertEqual((status.fields["last"], status.fields["last_at"]), ("", 0))
+        self.assertFalse(W.HISTORY.clear_request.exists())
+        W.HISTORY.add("after", keep=10)
+        self.assertEqual([e["text"] for e in W.HISTORY.recent(5)], ["after"])
+
+    def test_zero_keeps_nothing_and_a_broken_line_is_skipped(self):
+        W.HISTORY.add("secret", keep=0)
+        self.assertFalse(self.path.exists())
+        W.HISTORY.add("good", keep=5)
+        with open(self.path, "a") as f:
+            f.write("{half a line\n")
+        self.assertEqual([e["text"] for e in W.HISTORY.recent(5)], ["good"])
+
+    def test_a_typed_dictation_is_kept(self):
+        kb = FakeKeyboard()
+        W.dictate(CFG, FakeHolder("hello there"), W.Typer(CFG, Gate(), keyboard=kb), job())
+        entry = W.HISTORY.recent(1)[0]
+        self.assertEqual((entry["text"], entry["typed"]), ("hello there", True))
+        self.assertEqual(kb.text, "hello there ")
+
+    # The whole point: text that could not be typed is not lost.
+    def test_a_dictation_that_could_not_be_typed_is_kept_whole(self):
+        kb = FakeKeyboard(fail_after=3)
+        with patch.object(W, "log"):
+            W.dictate(CFG, FakeHolder("hello there"), W.Typer(CFG, Gate(), keyboard=kb), job())
+        entry = W.HISTORY.recent(1)[0]
+        self.assertEqual((entry["text"], entry["typed"]), ("hello there", False))
+
+    # So the top bar can say how each dictation ended.
+    def test_the_status_says_how_each_dictation_ended(self):
+        before = time.time()
+        W.dictate(CFG, FakeHolder("hello"), W.Typer(CFG, Gate(), keyboard=FakeKeyboard()), job())
+        self.assertEqual(W.STATUS.fields["result"], "typed")
+        self.assertGreaterEqual(W.STATUS.fields["result_at"], before)
+        W.dictate(CFG, FakeHolder(""), W.Typer(CFG, Gate(), keyboard=FakeKeyboard()), job())
+        self.assertEqual(W.STATUS.fields["result"], "nothing")
+        with patch.object(W, "log"):
+            W.dictate(CFG, FakeHolder("hello"), W.Typer(CFG, Gate(), keyboard=FakeKeyboard(fail_after=1)), job())
+        self.assertEqual(W.STATUS.fields["result"], "failed")
+
+    def test_silence_adds_nothing(self):
+        W.dictate(CFG, FakeHolder(""), W.Typer(CFG, Gate(), keyboard=FakeKeyboard()), job())
+        self.assertEqual(W.HISTORY.recent(5), [])
 
 
 # BUG: a transcription error (a full GPU) killed the whole service.
@@ -835,6 +934,90 @@ class DeviceTests(unittest.TestCase):
         drain(events)
         devs._dispatch("/mouse", wheel, has_trigger=False)
         self.assertEqual(drain(events), [("other", W.ecodes.REL_WHEEL)])
+
+    def _two_trigger_devices(self, events):
+        """A pedal sending F18 and a keyboard with Pause, both triggers, with key states
+        the test sets (what the kernel would answer)."""
+        devs = W.Devices({W.ecodes.KEY_F18, W.ecodes.KEY_PAUSE}, events)
+        down = {"/pedal": [], "/kbd": []}
+        for path in down:
+            devs.watched[path] = (SimpleNamespace(active_keys=lambda p=path: down[p]), True)
+        return devs, down
+
+    def test_any_of_several_trigger_keys_starts_and_ends_a_dictation(self):
+        events = queue.Queue()
+        devs, down = self._two_trigger_devices(events)
+        ev = lambda c, v: SimpleNamespace(type=W.ecodes.EV_KEY, code=c, value=v)
+        for code in (W.ecodes.KEY_F18, W.ecodes.KEY_PAUSE):
+            down["/pedal"] = [code]
+            devs._dispatch("/pedal", ev(code, 1), has_trigger=True)
+            self.assertTrue(devs.trigger_down())
+            down["/pedal"] = []
+            devs._dispatch("/pedal", ev(code, 0), has_trigger=True)
+            self.assertEqual(drain(events), [("trigger", 1), ("trigger", 0)])
+
+    def test_letting_go_of_one_trigger_while_another_is_held_does_not_end_it(self):
+        events = queue.Queue()
+        devs, down = self._two_trigger_devices(events)
+        ev = lambda c, v: SimpleNamespace(type=W.ecodes.EV_KEY, code=c, value=v)
+        down["/pedal"] = [W.ecodes.KEY_F18]
+        devs._dispatch("/pedal", ev(W.ecodes.KEY_F18, 1), has_trigger=True)
+        down["/kbd"] = [W.ecodes.KEY_PAUSE]
+        devs._dispatch("/kbd", ev(W.ecodes.KEY_PAUSE, 1), has_trigger=True)
+        down["/kbd"] = []
+        devs._dispatch("/kbd", ev(W.ecodes.KEY_PAUSE, 0), has_trigger=True)
+        self.assertEqual(drain(events), [("trigger", 1), ("trigger", 1)],
+                         "the second trigger cancelled, or its release ended the dictation")
+        down["/pedal"] = []
+        devs._dispatch("/pedal", ev(W.ecodes.KEY_F18, 0), has_trigger=True)
+        self.assertEqual(drain(events), [("trigger", 0)])
+
+    # BUG (review): with one trigger key, a quick re-press made its release be ignored.
+    def test_a_quick_repress_of_the_same_key_still_ends_the_first_dictation(self):
+        events = queue.Queue()
+        devs, down = self._two_trigger_devices(events)
+        ev = lambda c, v: SimpleNamespace(type=W.ecodes.EV_KEY, code=c, value=v)
+        down["/pedal"] = [W.ecodes.KEY_F18]
+        devs._dispatch("/pedal", ev(W.ecodes.KEY_F18, 1), has_trigger=True)
+        # The kernel already says F18 is down again (re-pressed) when the release is read.
+        devs._dispatch("/pedal", ev(W.ecodes.KEY_F18, 0), has_trigger=True)
+        self.assertEqual(drain(events), [("trigger", 1), ("trigger", 0)])
+
+    # BUG (review): any trigger-capable device going away cancelled a dictation held elsewhere.
+    def test_losing_another_device_does_not_cancel_a_held_dictation(self):
+        events = queue.Queue()
+        devs, down = self._two_trigger_devices(events)
+        down["/pedal"] = [W.ecodes.KEY_F18]
+
+        class Gone:
+            name, fd = "Bluetooth keyboard", -1
+
+            def read(self):
+                raise OSError(19, "No such device")
+
+            def close(self):
+                pass
+
+        devs.watched["/bt"] = (Gone(), True)
+        devs.sel = SimpleNamespace(select=lambda timeout: [(SimpleNamespace(data="/bt"), None)],
+                                   unregister=lambda fd: None)
+        devs.RESCAN_EVERY = -1
+        devs.scan = lambda: (_ for _ in ()).throw(StopIteration)
+        with patch.object(W, "log"), self.assertRaises(StopIteration):
+            devs.run()
+        self.assertEqual(drain(events), [], "the dictation on the pedal was cancelled")
+        down["/pedal"] = []
+        devs.watched["/bt"] = (Gone(), True)
+        with patch.object(W, "log"), self.assertRaises(StopIteration):
+            devs.run()
+        self.assertEqual(drain(events), [("lost", None)], "a lost press must still end")
+
+    def test_a_device_with_any_trigger_key_is_watched_for_it(self):
+        opened = []
+        W.evdev.list_devices = lambda: ["/k"]
+        W.evdev.InputDevice = self.fake_dev_class(opened, {"/k": "Keyboard"}, {"/k"})
+        devs = W.Devices({W.ecodes.KEY_F18, W.ecodes.KEY_RIGHTCTRL}, queue.Queue())
+        self.assertEqual(devs.scan(), 1)
 
     # The foot pedal is a held Left Ctrl (keyd): typing under it would be shortcuts.
     def test_typing_waits_for_every_modifier_on_every_device(self):

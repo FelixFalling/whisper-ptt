@@ -35,7 +35,16 @@ on_bus() {
     DBUS_SESSION_BUS_ADDRESS="$(cat "$RIG/bus")" "$@"
 }
 
+# Every GNOME Shell creates this in the shared runtime folder at start and deletes it 60 s
+# later; while it exists, a crash of the REAL shell makes systemd disable all extensions. A
+# rig stopped sooner left it behind, so the rig removes the one its own shell made.
+DISABLE_FILE="$XDG_RUNTIME_DIR/gnome-shell-disable-extensions"
+
 stop() {
+    if [[ -e "$RIG/started" && -e "$DISABLE_FILE" && ! "$DISABLE_FILE" -ot "$RIG/started" ]]; then
+        rm -f "$DISABLE_FILE"
+    fi
+    rm -f "$RIG/started"
     for name in shell bus; do
         [[ -s "$RIG/$name.pid" ]] && kill "$(cat "$RIG/$name.pid")" 2>/dev/null || true
     done
@@ -70,6 +79,7 @@ welcome-dialog-last-shown-version='999.0'
 [org/gnome/desktop/interface]
 enable-animations=false
 EOF
+    touch "$RIG/started"
     rig_env
     dbus-daemon --session --print-address=3 --print-pid=4 --fork 3>"$RIG/bus" 4>"$RIG/bus.pid"
     DBUS_SESSION_BUS_ADDRESS="$(cat "$RIG/bus")" setsid nohup gnome-shell --headless --wayland --no-x11 \

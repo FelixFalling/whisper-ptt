@@ -1,6 +1,6 @@
 # Whisper PTT
 
-Local push-to-talk dictation for Linux and GNOME. Hold **Right Ctrl**, speak, and release to type into the focused application. Audio is transcribed with faster-whisper on an NVIDIA GPU; optional local Ollama cleanup turns rambling speech into readable writing while aiming to preserve your meaning and voice.
+Local push-to-talk dictation for Linux and GNOME. Hold the trigger key (**Right Ctrl** unless you set others, such as a foot pedal's key: see [settings](docs/configuration.md#trigger-key)), speak, and release to type into the focused application. Audio is transcribed with faster-whisper on an NVIDIA GPU; optional local Ollama cleanup turns rambling speech into readable writing while aiming to preserve your meaning and voice.
 
 A Mac can dictate through the same GPU: the **Whisper PTT** menu bar app sends its recordings to the desktop over Tailscale. See [Mac menu bar app](#mac-menu-bar-app).
 

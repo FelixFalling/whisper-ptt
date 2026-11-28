@@ -6,3 +6,13 @@
 .whisper-ptt-problem {
     color: #f8e45c;
 }
+
+/* A dictation whose text was typed: shown for a moment after it ends. */
+.whisper-ptt-done {
+    color: #8ff0a4;
+}
+
+/* The spinner in the top bar while a dictation is transcribed: the width of an icon. */
+.whisper-ptt-spinner {
+    margin: 0 4px;
+}

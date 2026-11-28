@@ -39,7 +39,8 @@ struct Panel: View {
             }
             MenuItem("Show Log") { NSWorkspace.shared.open(Log.url) }
             if !d.recent.isEmpty {
-                MenuItem("Clear Dictation History…") { d.clearHistory() }
+                MenuItem(d.confirmingClear ? "Click Again to Delete Every Dictation" : "Clear Dictation History…",
+                         tint: d.confirmingClear ? .red : nil) { d.clearHistory() }
             }
             Separator()
             MenuItem("Quit Whisper PTT", shortcut: "⌘Q") { NSApp.terminate(nil) }
@@ -141,7 +142,10 @@ struct Panel: View {
     /// After a restart, when there is no "last dictation" yet, all of them.
     @ViewBuilder
     private var earlierDictations: some View {
-        let earlier = d.last == nil ? d.recent : Array(d.recent.dropFirst())
+        // The newest kept entry is the one shown above, when it is the same text; when its
+        // save failed it is not in the list, and nothing older is dropped for it.
+        let shownAbove = d.last != nil && d.recent.first?.text == d.last?.text
+        let earlier = Array((shownAbove ? Array(d.recent.dropFirst()) : d.recent).prefix(Dictation.recentShown))
         if !earlier.isEmpty {
             if d.last == nil { Separator() }
             DisclosureGroup(isExpanded: $d.showEarlier) {
@@ -288,18 +292,20 @@ struct ToggleRow: View {
 struct MenuItem: View {
     let title: String
     var shortcut: String?
+    var tint: Color?
     let action: () -> Void
 
-    init(_ title: String, shortcut: String? = nil, action: @escaping () -> Void) {
+    init(_ title: String, shortcut: String? = nil, tint: Color? = nil, action: @escaping () -> Void) {
         self.title = title
         self.shortcut = shortcut
+        self.tint = tint
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
             HStack {
-                Text(title).font(.system(size: 13))
+                Text(title).font(.system(size: 13)).foregroundStyle(tint ?? Color.primary)
                 Spacer()
                 if let shortcut {
                     Text(shortcut).font(.system(size: 13)).foregroundStyle(.secondary)

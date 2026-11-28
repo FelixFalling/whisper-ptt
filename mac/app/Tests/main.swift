@@ -53,6 +53,21 @@ check(events == [.down, .otherKey], "another modifier still counts as another ke
 two.handle(.flagsChanged, flagsChanged(56, 0))                                 // its release was missed
 check(events == [.down, .otherKey, .up], "a release the tap missed is caught up from the flags (got \(events))")
 
+events = []
+two.handle(.flagsChanged, flagsChanged(61, option | 0x40))
+two.handle(.flagsChanged, flagsChanged(56, option | shift | 0x02))      // left Shift; no left/right bit for Option
+check(events == [.down, .otherKey], "an event without the left/right bits does not end the dictation (got \(events))")
+two.handle(.flagsChanged, flagsChanged(61, shift | 0x02))
+check(events == [.down, .otherKey, .up], "the trigger's own release still ends it (got \(events))")
+two.handle(.flagsChanged, flagsChanged(56, 0))
+
+events = []
+two.handle(.flagsChanged, flagsChanged(54, command | 0x10))
+two.handle(.leftMouseDown, CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                                   mouseCursorPosition: .zero, mouseButton: .left)!)
+check(events == [.down, .otherKey], "a click with the trigger held (Cmd-click) cancels (got \(events))")
+two.handle(.flagsChanged, flagsChanged(54, 0))
+
 print("history")
 let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wptt-history-\(getpid())")
 var history = History(keep: 3)
@@ -69,6 +84,21 @@ History(keep: 2, url: history.url).enforce()
 check(history.recent(10).map(\.text) == ["four", "three"], "a lowered size takes effect at launch")
 history.clear()
 check(history.recent(10).isEmpty, "Clear History empties it")
+for text in ["same", "same"] { history.add(text, typed: true) }
+let ids = history.recent(10).map(\.id)
+check(Set(ids).count == ids.count, "a dictation said twice still gets two rows")
+let before = history.recent(10).first!.id
+history.add("newer", typed: true)
+check(history.recent(10).contains { $0.id == before }, "a row keeps its id when a newer one is added")
+
+try! Data([0x7b, 0xff, 0xfe, 0x7d, 0x0a] + Array("{\"at\": 1, \"text\": \"kept\", \"typed\": true}\n".utf8)).write(to: history.url)
+history.add("after", typed: true)
+check(history.recent(10).map(\.text) == ["after", "kept"], "bytes that are not UTF-8 do not cost the other entries")
+chmod(history.url.path, 0o000)
+check(!history.add("lost?", typed: true), "a history that cannot be read is not written over")
+chmod(history.url.path, 0o600)
+check(history.recent(10).map(\.text) == ["after", "kept"], "and keeps every entry")
+
 History(keep: 0, url: history.url).enforce()
 check(!FileManager.default.fileExists(atPath: history.url.path), "0 deletes the file")
 try? FileManager.default.removeItem(at: folder)

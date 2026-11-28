@@ -42,8 +42,8 @@ Click the waveform in the menu bar.
 | **Whisper on _desktop name_** | Turns Whisper on or off at the desktop, as the Whisper button in its own menu does. Switching on takes a few seconds ("Starting…"). If the desktop is asleep, shut down or off Tailscale, the row reads "Desktop not reachable" and has no switch; click it to look again. |
 | **Cleanup** | On: the desktop fixes grammar and removes filler words. Off: your words as spoken. This switch only affects the Mac's dictations; the desktop's own Cleanup switch stays as it is. |
 | **Last dictation** | Click it to copy the text again, for when it was pasted in the wrong place. |
-| **Earlier dictations** | The dictations kept before it (after a restart, **Recent dictations**); click one to copy it again. "Not pasted" marks text that could not be pasted. |
-| **Clear Dictation History…** | Deletes every kept dictation on this Mac, after asking. |
+| **Earlier dictations** | Up to five dictations before it (after a restart, **Recent dictations**); click one to copy it again. "Not pasted" marks text that could not be pasted. |
+| **Clear Dictation History…** | Click it, then click again within four seconds: deletes every kept dictation on this Mac. |
 | **Open at Login** | Starts the app when you log in. |
 | **Settings File…** | Opens `~/.config/whisper-ptt/mac.json`. |
 | **Show Log** | Opens `~/Library/Logs/Whisper PTT.log`. It records timings, not what you said. |
@@ -160,8 +160,9 @@ background microphone: stay with the Terminal way, or use the app.
 after changing it.
 
 - `key`: right Option is `alt_r`; right Command is `cmd_r`. Also `ctrl_r`, `shift_r`, and
-  the left keys (`alt_l`, `cmd_l`, ...). The app also takes a list, such as
-  `["alt_r", "cmd_r"]`: hold any one of them. A dictation ends when the last is let go.
+  the left keys (`alt_l`, `cmd_l`, ...). Both the app and the Terminal client also take a
+  list, such as `["alt_r", "cmd_r"]`: hold any one of them. A dictation ends when the last
+  is let go, and pressing another key or clicking while one is held cancels it.
 - App only: `history_size`, how many dictations the menu keeps for copying again (default
   200; 0 keeps none and deletes the history).
 - `initial_prompt`: names and jargon Whisper keeps getting wrong.

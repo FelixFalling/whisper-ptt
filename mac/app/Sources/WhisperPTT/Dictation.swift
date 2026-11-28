@@ -46,7 +46,8 @@ final class Dictation: ObservableObject {
     @Published private(set) var busyFrame = false   // flips while busy: the menu bar icon moves
     @Published private(set) var outcome: Outcome?
     @Published private(set) var recent: [History.Entry] = []    // newest first
-    @Published private(set) var copiedEntry: Int?               // an entry just copied again
+    @Published private(set) var copiedEntry: String?            // an entry just copied again
+    @Published private(set) var confirmingClear = false         // Clear was clicked once
     @Published var showEarlier = false
     @Published private(set) var link = Link.checking
     @Published private(set) var remoteSwitch = false    // the desktop's switch answers: Whisper there can be flipped from here
@@ -88,7 +89,7 @@ final class Dictation: ObservableObject {
         let unknown = cfg.keys.filter { TriggerKey.named($0) == nil }
         let keys = known.isEmpty ? [TriggerKey.named("alt_r")!] : known
         config = cfg
-        configProblem = problem ?? unknown.first.map { "Unknown key \"\($0)\" in mac.json" }
+        configProblem = problem ?? cfg.keyProblem ?? unknown.first.map { "Unknown key \"\($0)\" in mac.json" }
         self.keys = keys
         history = History(keep: cfg.historySize)
         desktop = problem == nil ? Desktop(cfg) : nil
@@ -108,6 +109,9 @@ final class Dictation: ObservableObject {
     /// "right ⌥ Option", or several joined with "or".
     var keyLabel: String { TriggerKey.describe(keys) }
 
+    /// How many earlier dictations the menu lists: more would push Quit off a laptop screen.
+    static let recentShown = 5
+
     var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     }
@@ -120,7 +124,7 @@ final class Dictation: ObservableObject {
         refreshLink()
         checkTerminalClient()
         history.enforce()
-        recent = history.recent(10)
+        recent = history.recent(Self.recentShown + 1)
         schedule()
         // What was true before the lid closed need not be now. Tailscale takes a moment.
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -280,7 +284,7 @@ final class Dictation: ObservableObject {
             show(.nothing)
             return
         }
-        last = Result(text: text, speech: speech, took: took, place: place)
+        let result = Result(text: text, speech: speech, took: took, place: place)
         problem = nil
         let said = text
         if config.trailingSpace { text += " " }
@@ -288,7 +292,10 @@ final class Dictation: ObservableObject {
         while watcher.isDown { try? await Task.sleep(for: .milliseconds(30)) }
         let pasted = Paster.paste(text, restoreClipboard: config.restoreClipboard)
         history.add(said, typed: pasted)
-        recent = history.recent(10)
+        // Both at once, after pasting: set before, during the wait above the menu showed
+        // the new text as the last and hid the one before it from both lists.
+        recent = history.recent(Self.recentShown + 1)
+        last = result
         if pasted {
             Sound.play("Pop", if: config.sounds)
             show(.pasted)
@@ -394,17 +401,23 @@ final class Dictation: ObservableObject {
         }
     }
 
-    /// Deletes every kept dictation, after asking.
+    /// Deletes every kept dictation on the second click within four seconds. Asked in the
+    /// menu itself: an alert made this app the active one, and a dictation finishing just
+    /// then was pasted into the alert and lost.
     func clearHistory() {
-        let alert = NSAlert()
-        alert.messageText = "Clear the dictation history?"
-        alert.informativeText = "Every kept dictation on this Mac is deleted. New ones are kept again from now on."
-        alert.addButton(withTitle: "Clear")
-        alert.addButton(withTitle: "Cancel")
-        alert.buttons.first?.hasDestructiveAction = true
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        history.clear()
+        guard confirmingClear else {
+            confirmingClear = true
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                confirmingClear = false
+            }
+            return
+        }
+        confirmingClear = false
+        guard history.clear() else {
+            problem = "Could not clear the dictation history"
+            return
+        }
         recent = []
         last = nil
         showEarlier = false

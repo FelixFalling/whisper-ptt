@@ -33,7 +33,11 @@ final class KeyWatcher {
     @discardableResult
     func start() -> Bool {
         if tap != nil { return true }
-        let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue | 1 << CGEventType.keyDown.rawValue)
+        // Mouse clicks too: Cmd-click or Option-click with the trigger held is the key used
+        // as a modifier, and used to record silence that Whisper could turn into words.
+        let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue | 1 << CGEventType.keyDown.rawValue
+                               | 1 << CGEventType.leftMouseDown.rawValue | 1 << CGEventType.rightMouseDown.rawValue
+                               | 1 << CGEventType.otherMouseDown.rawValue)
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
             eventsOfInterest: mask,
@@ -70,22 +74,28 @@ final class KeyWatcher {
             let now = event.flags.rawValue
             defer { flags = now }
             let code = event.getIntegerValueField(.keyboardEventKeycode)
+            let ownEvent = keys.contains { $0.keyCode == code }
             // Whether any trigger is held, read from the flags every time rather than
             // counted: a release the tap missed (it is switched off when it falls behind)
-            // then cannot leave a key "held" for good.
-            let down = keys.contains { now & $0.flag != 0 }
-            if keys.contains(where: { $0.keyCode == code }) || down != isDown {
-                if down != isDown {
-                    isDown = down
-                    onEvent(down ? .down : .up)
-                }
-            } else if isDown, now & ~flags & Self.modifierBits & ~triggerFlags != 0 {
+            // then cannot leave a key "held" for good. A trigger's own event says it
+            // exactly. Another key's event may lack the left/right bits (a key remapper, a
+            // remote session), so a held trigger only counts as let go there once its
+            // whole family is up as well; otherwise such an event cut dictations short.
+            let down = keys.contains {
+                now & $0.flag != 0 || (!ownEvent && isDown && now & $0.family != 0)
+            }
+            if down != isDown {
+                isDown = down
+                onEvent(down ? .down : .up)
+            } else if isDown, !ownEvent, now & ~flags & Self.modifierBits & ~triggerFlags != 0 {
                 onEvent(.otherKey)          // another modifier went down
             }
         case .keyDown:
             if isDown, event.getIntegerValueField(.eventSourceUserData) != Self.ownEvents {
                 onEvent(.otherKey)
             }
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            if isDown { onEvent(.otherKey) }
         default:
             break
         }

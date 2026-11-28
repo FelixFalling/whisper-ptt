@@ -211,10 +211,20 @@ def main():
         log(f"no token in {CONFIG_PATH}; copy it from the desktop's config")
         return 1
     from pynput import keyboard
-    trigger = getattr(keyboard.Key, cfg["key"], None)
-    if trigger is None:
-        log(f"unknown key {cfg['key']!r}; use a pynput Key name such as alt_r or cmd_r")
+    # "key" may be one name or a list (the menu bar app takes both, from the same file);
+    # a list used to crash this client with a TypeError.
+    names = cfg["key"] if isinstance(cfg["key"], list) else [cfg["key"]]
+    triggers = set()
+    for name in names:
+        key = getattr(keyboard.Key, name, None) if isinstance(name, str) else None
+        if key is None:
+            log(f"unknown key {name!r}; use a pynput Key name such as alt_r or cmd_r")
+            return 1
+        triggers.add(key)
+    if not triggers:
+        log('"key" is an empty list; name at least one key, such as alt_r')
         return 1
+    held = set()                        # trigger keys down: the dictation ends with the last
     kb, recorder, jobs = keyboard.Controller(), Recorder(), queue.Queue()
     state = {"recording": False, "started": 0.0, "cancelled": False, "warm": None,
              "pasting": False, "press": 0}
@@ -226,7 +236,8 @@ def main():
             sound(cfg, "Tink")
 
     def on_press(key):
-        if key == trigger:
+        if key in triggers:
+            held.add(key)
             trigger_up.clear()
             if state["recording"]:
                 return
@@ -247,9 +258,13 @@ def main():
             state["cancelled"] = True       # Option used as a modifier, not dictation
 
     def on_release(key):
-        if key == trigger:
-            trigger_up.set()
-        if key != trigger or not state["recording"]:
+        if key not in triggers:
+            return
+        held.discard(key)
+        if held:
+            return                      # another trigger is still held
+        trigger_up.set()
+        if not state["recording"]:
             return
         state["recording"] = False
         audio = recorder.stop()
@@ -260,7 +275,7 @@ def main():
 
     threading.Thread(target=worker, args=(cfg, kb, keyboard.Key, jobs, trigger_up, state),
                      daemon=True).start()
-    log(f"hold {cfg['key']} to dictate (desktop: {cfg['server']}, "
+    log(f"hold {' or '.join(names)} to dictate (desktop: {cfg['server']}, "
         f"fallback on this Mac: {'on' if cfg['fallback'] else 'off'})")
     with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
         listener.join()

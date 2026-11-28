@@ -70,6 +70,10 @@ enum Check {
         var ok = true
         let (cfg, problem) = Config.load()
         print("settings  \(Config.url.path): \(problem ?? "ok")")
+        if let keyProblem = cfg.keyProblem {
+            print("key       \(keyProblem)")
+            ok = false
+        }
         for name in cfg.keys where TriggerKey.named(name) == nil {
             print("key       unknown \"\(name)\"")
             ok = false
@@ -146,9 +150,9 @@ enum Snapshot {
         save(Panel().environmentObject(d), dark: false, as: dir.appendingPathComponent("menu-desktop-off.png"))
         let now = Date()
         let kept = [
-            History.Entry(id: 3, at: now, text: sample.text, typed: true),
-            History.Entry(id: 2, at: now.addingTimeInterval(-600), text: "Remind me to send the slides before the meeting.", typed: true),
-            History.Entry(id: 1, at: now.addingTimeInterval(-3600), text: "The second paragraph needs a citation for the latency numbers.", typed: false),
+            History.Entry(id: "c", at: now, text: sample.text, typed: true),
+            History.Entry(id: "b", at: now.addingTimeInterval(-600), text: "Remind me to send the slides before the meeting.", typed: true),
+            History.Entry(id: "a", at: now.addingTimeInterval(-3600), text: "The second paragraph needs a citation for the latency numbers.", typed: false),
         ]
         d.preview(link: .desktop("desktop"), last: sample, recent: kept, showEarlier: true)
         save(Panel().environmentObject(d), dark: false, as: dir.appendingPathComponent("menu-history.png"))

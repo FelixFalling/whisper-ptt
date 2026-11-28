@@ -9,6 +9,7 @@ struct Config {
     var token = ""
     // "key" in mac.json: one key name, or a list of them; holding any one dictates.
     var keys = ["alt_r"]
+    var keyProblem: String?         // "key" is there but neither a name nor a list of names
     var minDuration = 0.35          // shorter presses are ignored
     var language = "en"
     var initialPrompt = ""
@@ -52,6 +53,10 @@ struct Config {
             cfg.keys = [one]
         } else if let many = json["key"] as? [String], !many.isEmpty {
             cfg.keys = many
+        } else if json["key"] != nil {
+            // Said, not silently replaced by right Option: [], a number or a list with a
+            // number in it used to fall back without a word, and --check said ok.
+            cfg.keyProblem = "\"key\" in mac.json must be a key name or a list of key names"
         }
         read("min_duration", &cfg.minDuration)
         read("language", &cfg.language)
@@ -103,6 +108,16 @@ struct TriggerKey {
     let keyCode: Int64
     let flag: UInt64
     let label: String
+    /// The flag of the whole family (Option for right Option), which every event carries
+    /// while any key of it is held, also events that lack the left/right bits.
+    var family: UInt64 {
+        switch keyCode {
+        case 58, 61: return 0x80000         // Option
+        case 54, 55: return 0x100000        // Command
+        case 59, 62: return 0x40000         // Control
+        default: return 0x20000             // Shift
+        }
+    }
 
     static func named(_ name: String) -> TriggerKey? {
         switch name {

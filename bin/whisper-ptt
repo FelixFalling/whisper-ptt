@@ -78,7 +78,7 @@ case "${1:-status}" in
                # and the GNOME Cleanup button cannot be pressed then either.
                if [ "${2:-}" = toggle ] && [ "$RUNNING" = no ]; then
                  [ "${3:-}" != --quiet ] && notify-send -a whisper-ptt -e -t 2000 \
-                   "Whisper is off" "Cleanup stays ${CUR^^}. Turn Whisper on to change it." 2>/dev/null || true
+                   "Whisper is off" "Cleanup only works while Whisper is on. Turn Whisper on first." 2>/dev/null || true
                  echo "dictation is off; polish stays $CUR" >&2
                  exit 1
                fi

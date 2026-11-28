@@ -1,4 +1,5 @@
 """Readable logs and CLI options, without microphone or model dependencies."""
+import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
 import ast
 import contextlib
 import io

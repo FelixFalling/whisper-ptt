@@ -1,3 +1,4 @@
+import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
 import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -1,4 +1,5 @@
 """Exercise production formatting without importing GPU, keyboard or audio libraries."""
+import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
 import ast
 from pathlib import Path
 import re

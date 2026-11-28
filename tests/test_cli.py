@@ -1,6 +1,7 @@
 """bin/whisper-ptt as a foot pedal or a script runs it, against stand-ins for systemctl,
 notify-send and curl, in a throwaway home folder: the real service and settings are never
 touched. Each test is a breaking point that was found by using it."""
+import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
 import json
 import os
 import subprocess
@@ -60,6 +61,8 @@ class PolishCommandTests(Sandbox):
             self.assertEqual(self.setting(), start, "the setting changed with Whisper off")
             self.assertNotIn("warm", log, "the model was loaded with Whisper off")
             self.assertIn("Whisper is off", log, "nothing told him why the pedal did nothing")
+            # BUG: the banner said "Cleanup stays ON" with Whisper off, as if it were working.
+            self.assertNotIn(" ON", log)
 
     def test_the_pedal_flips_cleanup_while_whisper_is_on(self):
         self.set("off")

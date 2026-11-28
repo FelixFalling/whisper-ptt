@@ -1,3 +1,4 @@
+import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
 #!/usr/bin/env python3
 """Tests for whisper-ptt. Nothing here touches a real keyboard, microphone or GPU. One test
 types through a virtual keyboard of its own, grabbed first so no key reaches the desktop; it

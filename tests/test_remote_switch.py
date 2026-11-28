@@ -1,5 +1,6 @@
 """Tests for bin/whisper-control.py, the remote switch the Mac uses. Standard library only;
 whisper-ui.py (systemd, Ollama) is never run."""
+import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
 import importlib.util
 import json
 import threading

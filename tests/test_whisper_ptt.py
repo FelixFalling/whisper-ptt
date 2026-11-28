@@ -673,6 +673,23 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(log.call_count, 1, "say it once, not on every change")
 
 
+def recent(count):
+    """The newest `count` history entries, newest first (the service only writes the file)."""
+    try:
+        lines = W.HISTORY.path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    entries = []
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("text"), str):
+            entries.append(entry)
+    return entries[:count]
+
+
 class HistoryTests(unittest.TestCase):
     def setUp(self):
         self.path = Path(tempfile.mkdtemp()) / "state" / "history.jsonl"
@@ -684,7 +701,7 @@ class HistoryTests(unittest.TestCase):
     def test_a_dictation_is_kept_privately_newest_first(self):
         for text in ("one", "two", "three"):
             W.HISTORY.add(text, keep=10)
-        self.assertEqual([e["text"] for e in W.HISTORY.recent(2)], ["three", "two"])
+        self.assertEqual([e["text"] for e in recent(2)], ["three", "two"])
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         self.assertEqual(os.stat(self.path.parent).st_mode & 0o777, 0o700)
 
@@ -692,7 +709,7 @@ class HistoryTests(unittest.TestCase):
         for number in range(15):
             W.HISTORY.add(str(number), keep=10)
         self.assertEqual(len(self.path.read_text().splitlines()), 10)
-        self.assertEqual(W.HISTORY.recent(1)[0]["text"], "14")
+        self.assertEqual(recent(1)[0]["text"], "14")
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
 
     # BUG (review): a lowered history_size, or 0, left the old entries on disk.
@@ -700,7 +717,7 @@ class HistoryTests(unittest.TestCase):
         for number in range(8):
             W.HISTORY.add(str(number), keep=10)
         W.History(self.path).enforce(3)
-        self.assertEqual([e["text"] for e in W.HISTORY.recent(10)], ["7", "6", "5"])
+        self.assertEqual([e["text"] for e in recent(10)], ["7", "6", "5"])
         W.History(self.path).enforce(0)
         self.assertFalse(self.path.exists())
 
@@ -718,7 +735,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((status.fields["last"], status.fields["last_at"]), ("", 0))
         self.assertFalse(W.HISTORY.clear_request.exists())
         W.HISTORY.add("after", keep=10)
-        self.assertEqual([e["text"] for e in W.HISTORY.recent(5)], ["after"])
+        self.assertEqual([e["text"] for e in recent(5)], ["after"])
 
     def test_zero_keeps_nothing_and_a_broken_line_is_skipped(self):
         W.HISTORY.add("secret", keep=0)
@@ -726,12 +743,12 @@ class HistoryTests(unittest.TestCase):
         W.HISTORY.add("good", keep=5)
         with open(self.path, "a") as f:
             f.write("{half a line\n")
-        self.assertEqual([e["text"] for e in W.HISTORY.recent(5)], ["good"])
+        self.assertEqual([e["text"] for e in recent(5)], ["good"])
 
     def test_a_typed_dictation_is_kept(self):
         kb = FakeKeyboard()
         W.dictate(CFG, FakeHolder("hello there"), W.Typer(CFG, Gate(), keyboard=kb), job())
-        entry = W.HISTORY.recent(1)[0]
+        entry = recent(1)[0]
         self.assertEqual((entry["text"], entry["typed"]), ("hello there", True))
         self.assertEqual(kb.text, "hello there ")
 
@@ -740,7 +757,7 @@ class HistoryTests(unittest.TestCase):
         kb = FakeKeyboard(fail_after=3)
         with patch.object(W, "log"):
             W.dictate(CFG, FakeHolder("hello there"), W.Typer(CFG, Gate(), keyboard=kb), job())
-        entry = W.HISTORY.recent(1)[0]
+        entry = recent(1)[0]
         self.assertEqual((entry["text"], entry["typed"]), ("hello there", False))
 
     # So the top bar can say how each dictation ended.
@@ -757,7 +774,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_silence_adds_nothing(self):
         W.dictate(CFG, FakeHolder(""), W.Typer(CFG, Gate(), keyboard=FakeKeyboard()), job())
-        self.assertEqual(W.HISTORY.recent(5), [])
+        self.assertEqual(recent(5), [])
 
 
 # BUG: a transcription error (a full GPU) killed the whole service.

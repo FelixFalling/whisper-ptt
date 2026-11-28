@@ -444,24 +444,6 @@ class History:
         os.replace(tmp, self.path)
         self._lines = len(lines)
 
-    def recent(self, count):
-        """The newest `count` entries, newest first. Lines that do not parse are skipped."""
-        try:
-            lines = self._read()
-        except OSError:
-            return []
-        entries = []
-        for line in reversed(lines):
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(entry, dict) and isinstance(entry.get("text"), str):
-                entries.append(entry)
-                if len(entries) >= count:
-                    break
-        return entries
-
 
 def history_clear_watch():
     """Carries out Clear History (`whisper-ptt history --clear` leaves history.clear): the

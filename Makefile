@@ -5,15 +5,17 @@ PYTHON ?= python3
 VENV_PYTHON ?= $(ROOT)/venv/bin/python
 UNIT := whisper-ptt.service
 
-.PHONY: help check check-indicator test test-full deploy status logs start stop push publish update require-clean mac-app mac-install mac-test
+.PHONY: help check check-settings check-indicator test test-full deploy status logs start stop push publish update require-clean mac-app mac-install mac-test
 help: ## List available commands
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  make %-12s %s\n", $$1, $$2}' "$(ROOT)/Makefile"
 
 check: ## Check Python, shell, JSON, and GNOME JavaScript syntax
 	@cd "$(ROOT)" && $(PYTHON) tools/check.py
-	@cd "$(ROOT)" && bash -n bin/whisper-ptt bin/whisper-history install-links.sh tools/check-indicator.sh mac/install.sh mac/package.sh mac/app/build.sh mac/app/signing.sh mac/app/remote-build.sh tools/deploy.sh tools/shell-rig.sh mac/app/Tests/run.sh
+	@cd "$(ROOT)" && bash -n bin/whisper-ptt bin/whisper-history install-links.sh tools/check-indicator.sh mac/install.sh mac/package.sh mac/app/build.sh mac/app/signing.sh mac/app/remote-build.sh tools/deploy.sh tools/shell-rig.sh mac/app/Tests/run.sh bin/whisper-settings tests/settings_snapshot.sh
 	@cd "$(ROOT)" && node --input-type=module --check < gnome-extension/whisper-polish@felixfalling/extension.js
 	@cd "$(ROOT)" && node --input-type=module --check < bin/whisper-history.js
+	@cd "$(ROOT)" && node --input-type=module --check < bin/whisper-settings.js
+	@cd "$(ROOT)" && node --input-type=module --check < bin/whisper-settings-ui.js
 
 test: check ## Run fast control tests with mocked systemd and Ollama
 	@cd "$(ROOT)" && $(PYTHON) -m unittest discover -s tests -p test_controls.py -v
@@ -24,6 +26,9 @@ test: check ## Run fast control tests with mocked systemd and Ollama
 
 test-full: test ## Run the complete daemon suite using the virtual environment
 	@cd "$(ROOT)" && "$(VENV_PYTHON)" -m unittest discover -s tests -v
+
+check-settings: ## Draw the settings window on a hidden display and work its rows (a throwaway settings file)
+	@bash "$(ROOT)/tests/settings_snapshot.sh" "$(ROOT)/build/settings"
 
 check-indicator: ## Draw every state of the GNOME button in a throwaway shell and check its rules
 	@bash "$(ROOT)/tools/check-indicator.sh"

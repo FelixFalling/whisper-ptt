@@ -1,5 +1,8 @@
 """Readable logs and CLI options, without microphone or model dependencies."""
-import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
+try:  # first: the tests' temporary files go in one folder (tests/scratch.py)
+    import scratch  # noqa: F401
+except ModuleNotFoundError:  # run as tests.<module> from the repository
+    from tests import scratch  # noqa: F401
 import ast
 import contextlib
 import io

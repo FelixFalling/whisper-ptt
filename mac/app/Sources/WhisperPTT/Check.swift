@@ -165,6 +165,16 @@ enum Snapshot {
         d.preview(link: .away, last: nil, missing: [.accessibility],
                   problem: "Neither the desktop nor this Mac could transcribe that", recording: true)
         save(Panel().environmentObject(d), dark: false, as: dir.appendingPathComponent("menu-trouble.png"))
+        let settings = SettingsModel(preview: [
+            "server": "http://100.101.102.103:8765", "token": "a-token", "key": ["alt_r", "cmd_r"],
+            "language": "en", "initial_prompt": "Tailscale, Whisper PTT", "history_size": 200])
+        for tab in ["desktop", "dictation", "pasting", "history"] {
+            settings.tab = tab
+            save(SettingsView(model: settings).environmentObject(d), dark: tab == "dictation",
+                 as: dir.appendingPathComponent("settings-\(tab).png"))
+        }
+        save(SettingsView(model: SettingsModel(preview: [:])).environmentObject(d), dark: true,
+             as: dir.appendingPathComponent("settings-new-mac.png"))
         d.preview(link: .checking, last: nil, missing: [.accessibility, .inputMonitoring])
         save(SetupView().environmentObject(d), dark: false, as: dir.appendingPathComponent("setup-light.png"))
         save(SetupView().environmentObject(d), dark: true, as: dir.appendingPathComponent("setup-dark.png"))

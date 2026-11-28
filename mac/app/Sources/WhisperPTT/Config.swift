@@ -34,15 +34,25 @@ struct Config {
     static let url = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/whisper-ptt/mac.json")
 
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
     /// The settings, and why the desktop cannot be used with them (nil when it can).
     static func load() -> (Config, problem: String?) {
-        var cfg = Config()
         guard let data = try? Data(contentsOf: url) else {
-            return (cfg, "No settings file at ~/.config/whisper-ptt/mac.json")
+            return (Config(), "Add the desktop's address and token in Settings")
         }
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return (cfg, "mac.json is not valid JSON")
+            return (Config(), "mac.json is not valid JSON: fix it in the settings file")
         }
+        return parse(json)
+    }
+
+    /// The settings in mac.json's form (the settings window reads them this way too).
+    static func parse(_ json: [String: Any]) -> (Config, problem: String?) {
+        var cfg = Config()
         func read<T>(_ key: String, _ value: inout T) {
             if let found = json[key] as? T { value = found }
         }
@@ -74,15 +84,46 @@ struct Config {
         read("history_size", &cfg.historySize)
 
         if cfg.server.isEmpty || cfg.server.contains("YOUR-DESKTOP") || URL(string: cfg.server)?.host == nil {
-            return (cfg, "Add the desktop's address as \"server\" in mac.json")
+            return (cfg, "Add the desktop's address in Settings")
         }
         if cfg.token.isEmpty || cfg.token.hasPrefix("REPLACE_") {
-            return (cfg, "Add the desktop's server_token as \"token\" in mac.json")
+            return (cfg, "Add the desktop's token in Settings")
         }
         if cfg.controlURL == nil {
             return (cfg, "\"control\" in mac.json is not an address")
         }
         return (cfg, nil)
+    }
+
+    /// Writes these settings into mac.json, keeping everything else in it; NSNull removes
+    /// a setting. Private (the token is in it) and never half written: a temporary file is
+    /// renamed over the old one. A file that is not valid JSON is left for fixing by hand.
+    static func save(_ changes: [String: Any], to url: URL = Config.url) throws {
+        let fm = FileManager.default
+        var json: [String: Any] = [:]
+        if fm.fileExists(atPath: url.path) {
+            guard let data = try? Data(contentsOf: url),
+                  let existing = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                throw Failure("mac.json is not valid JSON, so nothing was saved. Fix it in the settings file.")
+            }
+            json = existing
+        }
+        for (name, value) in changes {
+            if value is NSNull { json.removeValue(forKey: name) } else { json[name] = value }
+        }
+        guard JSONSerialization.isValidJSONObject(json) else { throw Failure("A setting could not be saved") }
+        let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
+        let folder = url.deletingLastPathComponent()
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let temporary = folder.appendingPathComponent(".mac.json.new")
+        guard fm.createFile(atPath: temporary.path, contents: data + Data("\n".utf8),
+                            attributes: [.posixPermissions: 0o600]) else {
+            throw Failure("The settings could not be written")
+        }
+        guard rename(temporary.path, url.path) == 0 else {
+            try? fm.removeItem(at: temporary)
+            throw Failure("The settings could not be saved")
+        }
     }
 
     /// Where the desktop's remote switch listens: `control` when set, otherwise the same

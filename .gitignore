@@ -25,3 +25,4 @@ config.json
 *.mp3
 *.mp4
 backup*/
+build/

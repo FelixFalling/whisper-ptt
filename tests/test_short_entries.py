@@ -1,5 +1,8 @@
 """Exercise production formatting without importing GPU, keyboard or audio libraries."""
-import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
+try:  # first: the tests' temporary files go in one folder (tests/scratch.py)
+    import scratch  # noqa: F401
+except ModuleNotFoundError:  # run as tests.<module> from the repository
+    from tests import scratch  # noqa: F401
 import ast
 from pathlib import Path
 import re

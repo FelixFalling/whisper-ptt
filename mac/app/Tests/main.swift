@@ -103,5 +103,29 @@ History(keep: 0, url: history.url).enforce()
 check(!FileManager.default.fileExists(atPath: history.url.path), "0 deletes the file")
 try? FileManager.default.removeItem(at: folder)
 
+print("settings file")
+let settingsFolder = FileManager.default.temporaryDirectory.appendingPathComponent("wptt-settings-\(getpid())")
+let settingsURL = settingsFolder.appendingPathComponent("mac.json")
+do {
+    try Config.save(["server": "http://100.1.2.3:8765", "token": "t"], to: settingsURL)
+    try Config.save(["key": ["alt_r", "cmd_r"], "sounds": false, "server": NSNull()], to: settingsURL)
+    let saved = (try JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL))) as! [String: Any]
+    check(saved["token"] as? String == "t", "a change keeps the other settings (the token)")
+    check(saved["server"] == nil && saved["sounds"] as? Bool == false, "a change is saved, and NSNull removes a setting")
+    let mode = (try FileManager.default.attributesOfItem(atPath: settingsURL.path)[.posixPermissions] as? Int) ?? -1
+    check(mode == 0o600, "mac.json is readable by this user only (got \(String(mode, radix: 8)))")
+    let (parsed, problem) = Config.parse(saved)
+    check(parsed.keys == ["alt_r", "cmd_r"] && problem == "Add the desktop's address in Settings",
+          "it reads back, and a missing address points at Settings (got \(problem ?? "none"))")
+    try "{\"token\": \"t\"".write(to: settingsURL, atomically: true, encoding: .utf8)
+    var refused = false
+    do { try Config.save(["sounds": true], to: settingsURL) } catch { refused = true }
+    let afterRefusal = try String(contentsOf: settingsURL, encoding: .utf8)
+    check(refused && afterRefusal == "{\"token\": \"t\"", "a damaged mac.json is left for fixing by hand")
+} catch {
+    check(false, "saving settings threw: \(error)")
+}
+try? FileManager.default.removeItem(at: settingsFolder)
+
 print(failures == 0 ? "\nall passed" : "\n\(failures) failed")
 exit(failures == 0 ? 0 : 1)

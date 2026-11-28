@@ -1,4 +1,7 @@
-import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
+try:  # first: the tests' temporary files go in one folder (tests/scratch.py)
+    import scratch  # noqa: F401
+except ModuleNotFoundError:  # run as tests.<module> from the repository
+    from tests import scratch  # noqa: F401
 #!/usr/bin/env python3
 """Tests for whisper-ptt. Nothing here touches a real keyboard, microphone or GPU. One test
 types through a virtual keyboard of its own, grabbed first so no key reaches the desktop; it
@@ -12,6 +15,7 @@ import json
 import os
 import queue
 import string
+import sys
 import tempfile
 import threading
 import time
@@ -689,6 +693,78 @@ def recent(count):
         if isinstance(entry, dict) and isinstance(entry.get("text"), str):
             entries.append(entry)
     return entries[:count]
+
+
+class SettingsTests(unittest.TestCase):
+    """save_settings and `whisper-ptt settings`, which the settings window goes through."""
+
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "whisper-ptt" / "config.json"
+        self.patches = [patch.object(W, "CONFIG_PATH", self.path),
+                        patch.object(W, "SETTINGS_LOCK", self.path.with_name(".config.lock")),
+                        patch.object(W, "log")]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def saved(self):
+        return json.loads(self.path.read_text())
+
+    def test_a_change_keeps_everything_else_in_its_order_and_the_file_private(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"server_token": "secret", "model": "small", "notify": True}))
+        W.save_settings({"notify": False, "key": ["KEY_F18", "KEY_PAUSE"]})
+        self.assertEqual(list(self.saved()), ["server_token", "model", "notify", "key"])
+        self.assertEqual(self.saved()["server_token"], "secret")
+        self.assertEqual((self.saved()["notify"], self.saved()["key"]), (False, ["KEY_F18", "KEY_PAUSE"]))
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+
+    def test_anything_unusable_is_refused_and_nothing_changes(self):
+        W.save_settings({"notify": True})
+        before = self.path.read_text()
+        for change, says in (({"notify": "yes"}, "notify"), ({"colour": 1}, "colour"),
+                             ({"key": ["KEY_F18", "KEY_BOGUS"]}, "KEY_BOGUS"), ({"key": []}, "key"),
+                             ({"history_size": -1}, "history_size"),
+                             ({"notify": False, "beam_size": "x"}, "beam_size")):
+            with self.assertRaises(ValueError) as caught:
+                W.save_settings(change)
+            self.assertIn(says, str(caught.exception))
+            self.assertEqual(self.path.read_text(), before, change)
+
+    def test_reset_returns_a_setting_to_its_default(self):
+        W.save_settings({"model": "small", "notify": False})
+        W.save_settings({}, reset=["model"])
+        self.assertEqual(self.saved(), {"notify": False})
+
+    # A hand-edited file with a typo must not be replaced by a program's idea of it.
+    def test_a_broken_file_is_left_for_fixing_by_hand(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text('{"model": "small",}')
+        with self.assertRaises(ValueError):
+            W.save_settings({"notify": False})
+        self.assertEqual(self.path.read_text(), '{"model": "small",}')
+
+    def test_keys_are_named_as_people_call_them(self):
+        self.assertEqual(W.keys_in_words(["KEY_RIGHTCTRL"]), "Right Ctrl")
+        self.assertEqual(W.keys_in_words(["KEY_F18", "KEY_RIGHTCTRL", "KEY_PAUSE"]), "F18, Right Ctrl or Pause")
+
+    def test_the_window_reads_every_value_the_defaults_and_what_is_saved(self):
+        W.save_settings({"model": "small"})
+        out = io.StringIO()
+        with patch.object(sys, "stdout", out):
+            self.assertEqual(W.settings_command([]), 0)
+        shown = json.loads(out.getvalue())
+        self.assertEqual(shown["values"]["model"], "small")
+        self.assertEqual(shown["defaults"]["model"], W.DEFAULTS["model"])
+        self.assertEqual(shown["saved"], ["model"])
+        out = io.StringIO()
+        with patch.object(sys, "stdout", out), patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(W.settings_command(["set", "beam_size=3", "language=de"]), 0)
+            self.assertEqual(W.settings_command(["set", "beam_size=many"]), 1)
+        self.assertEqual((self.saved()["beam_size"], self.saved()["language"]), (3, "de"))
 
 
 class HistoryTests(unittest.TestCase):

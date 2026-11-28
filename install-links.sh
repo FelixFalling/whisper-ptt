@@ -8,10 +8,13 @@ link "$R/bin/whisper-ptt" "$HOME/.local/bin/whisper-ptt"
 link "$R/systemd/whisper-ptt.service" "$HOME/.config/systemd/user/whisper-ptt.service"
 link "$R/systemd/whisper-ptt-control.service" "$HOME/.config/systemd/user/whisper-ptt-control.service"
 link "$R/bin/whisper-history" "$HOME/.local/bin/whisper-history"
+link "$R/bin/whisper-settings" "$HOME/.local/bin/whisper-settings"
 mkdir -p "$HOME/.local/share/applications"
-sed "s|@BIN@|$HOME/.local/bin|" "$R/desktop/io.github.felixfalling.WhisperHistory.desktop.in" \
-    > "$HOME/.local/share/applications/io.github.felixfalling.WhisperHistory.desktop"
-echo "wrote ~/.local/share/applications/io.github.felixfalling.WhisperHistory.desktop"
+for app in WhisperHistory WhisperSettings; do
+  sed "s|@BIN@|$HOME/.local/bin|" "$R/desktop/io.github.felixfalling.$app.desktop.in" \
+      > "$HOME/.local/share/applications/io.github.felixfalling.$app.desktop"
+  echo "wrote ~/.local/share/applications/io.github.felixfalling.$app.desktop"
+done
 link "$R/gnome-extension/whisper-polish@felixfalling" \
      "$HOME/.local/share/gnome-shell/extensions/whisper-polish@felixfalling"
 if [ ! -f "$HOME/.config/whisper-ptt/config.json" ]; then

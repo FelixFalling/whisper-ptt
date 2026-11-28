@@ -1,6 +1,9 @@
 """Tests for mac/app/Resources/fallback.py, the Mac app's local transcriber. mlx-whisper
 only exists on Apple Silicon, so a stand-in is used; these check what surrounds the model."""
-import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
+try:  # first: the tests' temporary files go in one folder (tests/scratch.py)
+    import scratch  # noqa: F401
+except ModuleNotFoundError:  # run as tests.<module> from the repository
+    from tests import scratch  # noqa: F401
 import importlib.util
 import json
 import sys

@@ -17,6 +17,10 @@
 #                        speed and accuracy on the GPU with spoken test sentences
 #   whisper-ptt type-test [ms]
 #                        type a known line into the focused app, to check a speed
+#   whisper-ptt settings [set NAME=VALUE ... | reset NAME ... | apply | models | new-token]
+#                        the settings, read and changed safely (the settings window uses this)
+#   whisper-ptt settings --window
+#                        the Whisper Settings window
 #   whisper-ptt history [N] [--window] [--clear]
 #                        the last N dictations (default 10), the Dictation History window,
 #                        or empty the history (and forget the last dictation)
@@ -25,6 +29,18 @@
 #                        toggle does nothing while dictation is off, like the GNOME button
 set -euo pipefail
 U=whisper-ptt.service
+REPO="$HOME/.local/share/whisper-ptt"
+# Whisper's banners carry its name and its own W icon, as the daemon's do.
+ICON="$REPO/gnome-extension/whisper-polish@felixfalling/icons/whisper-ptt-symbolic.svg"
+banner() { notify-send -a Whisper -i "$ICON" -e -t 2000 "$@" 2>/dev/null || true; }
+# Switching (on/off, Cleanup) one command at a time: two quick pedal presses used to read
+# the same state and both act on it.
+one_at_a_time() {
+  [ -n "${WHISPER_PTT_LOCKED:-}" ] && return 0     # whoever ran this holds it already
+  exec 9>"${XDG_RUNTIME_DIR:-/tmp}/whisper-ptt-switch.lock"
+  flock -w 30 9 || true
+  export WHISPER_PTT_LOCKED=1
+}
 
 # Turning dictation off also unloads the cleanup model, as the GNOME switch and the Mac's
 # remote switch do. Before, `off` stopped only Whisper and left the 9 GB cleanup model on the
@@ -55,7 +71,8 @@ vram() {
 }
 
 case "${1:-status}" in
-  off|stop)    systemctl --user stop "$U"; unload_cleanup; echo "dictation OFF (VRAM released)" ;;
+  off|stop)    one_at_a_time; python3 "$REPO/bin/whisper-ui.py" wait-idle || true
+               systemctl --user stop "$U"; unload_cleanup; echo "dictation OFF (VRAM released)" ;;
   on|start)    systemctl --user start "$U";   echo "dictation ON (ready in a few seconds)" ;;
   restart)     systemctl --user restart "$U"; echo "dictation restarted (settings reloaded)" ;;
   logs)        shift
@@ -71,14 +88,14 @@ case "${1:-status}" in
                exec journalctl --user -u "$U" -n "$LOG_LINES" --no-pager -o cat "${LOG_ARGS[@]}" ;;
   config)      "${EDITOR:-nano}" "$HOME/.config/whisper-ptt/config.json"
                echo "run 'whisper-ptt restart' to apply" ;;
-  polish)      STATE="$HOME/.local/state/whisper-ptt/polish"; mkdir -p "$(dirname "$STATE")"
+  polish)      one_at_a_time
+               STATE="$HOME/.local/state/whisper-ptt/polish"; mkdir -p "$(dirname "$STATE")"
                CUR=$(cat "$STATE" 2>/dev/null || echo on)
                RUNNING=no; running && RUNNING=yes
                # A foot pedal toggles this. With dictation off there is nothing to clean up,
                # and the GNOME Cleanup button cannot be pressed then either.
                if [ "${2:-}" = toggle ] && [ "$RUNNING" = no ]; then
-                 [ "${3:-}" != --quiet ] && notify-send -a whisper-ptt -e -t 2000 \
-                   "Whisper is off" "Cleanup only works while Whisper is on. Turn Whisper on first." 2>/dev/null || true
+                 [ "${3:-}" != --quiet ] && banner "Whisper is off" "Cleanup only works while Whisper is on. Turn Whisper on first."
                  echo "dictation is off; polish stays $CUR" >&2
                  exit 1
                fi
@@ -105,8 +122,10 @@ print(json.dumps({'model': c.get('polish_model', 'qwen3:14b'), 'keep_alive': c.g
                  curl -s -o /dev/null --max-time 60 "${WARM%%$'\n'*}" -d "${WARM#*$'\n'}" >/dev/null 2>&1 &
                fi
                # --quiet: the top-bar switch shows the state itself, so no banner
-               [ "${2:-status}" != status ] && [ "${3:-}" != --quiet ] && notify-send -a whisper-ptt -e -t 2000 \
-                 "Cleanup ${MODE^^}" "$( [ "$MODE" = on ] && echo 'Grammar gets cleaned up' || echo 'Typed as spoken')" 2>/dev/null || true
+               if [ "${2:-status}" != status ] && [ "${3:-}" != --quiet ]; then
+                 if [ "$MODE" = on ]; then banner "Cleanup is on" "Dictations are tidied up: grammar fixed, filler words removed."
+                 else banner "Cleanup is off" "Dictations are typed exactly as spoken."; fi
+               fi
                echo "polish: $MODE" ;;
   history)     COUNT=10; ACTION=list
                for arg in "${@:2}"; do
@@ -177,6 +196,8 @@ for entry in reversed(entries):
 PY
                    ;;
                esac ;;
+  settings)    if [ "${2:-}" = --window ]; then exec "$REPO/bin/whisper-settings"; fi
+               exec "$REPO/venv/bin/python" "$REPO/whisper-ptt.py" settings "${@:2}" ;;
   mic)         exec "$HOME/.local/share/whisper-ptt/venv/bin/python" \
                  "$HOME/.local/share/whisper-ptt/whisper-ptt.py" mic "${@:2}" ;;
   test)        "$HOME/.local/share/whisper-ptt/venv/bin/python" -m unittest discover \
@@ -185,14 +206,17 @@ PY
                  "$HOME/.local/share/whisper-ptt/tests/bench.py" "${@:2}" ;;
   type-test)   "$HOME/.local/share/whisper-ptt/venv/bin/python" \
                  "$HOME/.local/share/whisper-ptt/tests/typetest.py" "${@:2}" ;;
-  toggle)      if running; then
+  toggle)      one_at_a_time
+               if running; then
+                 # A dictation in progress is finished and typed first, not thrown away.
+                 python3 "$REPO/bin/whisper-ui.py" wait-idle || true
                  systemctl --user stop "$U"; unload_cleanup; echo "dictation OFF"
-                 TITLE="Whisper OFF"; BODY="Dictation keys do nothing until it is on again"
+                 TITLE="Whisper is off"; BODY="The dictation keys do nothing until you turn it back on."
                else
                  systemctl --user start "$U"; echo "dictation ON"
-                 TITLE="Whisper ON"; BODY="Ready in a few seconds"
+                 TITLE="Whisper is on"; BODY="Ready in a few seconds. Hold a dictation key to talk."
                fi
-               [ "${2:-}" = --notify ] && notify-send -a whisper-ptt -e -t 2000 "$TITLE" "$BODY" 2>/dev/null
+               [ "${2:-}" = --notify ] && banner "$TITLE" "$BODY"
                true ;;
   disable)     systemctl --user disable --now "$U"; unload_cleanup; echo "dictation OFF and disabled at login" ;;
   enable)      systemctl --user enable --now "$U";  echo "dictation ON and enabled at login" ;;

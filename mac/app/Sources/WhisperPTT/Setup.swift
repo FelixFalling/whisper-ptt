@@ -40,7 +40,7 @@ struct SetupView: View {
                         .font(.system(size: 12))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Open File") { NSWorkspace.shared.open(Config.url) }
+                    Button("Open Settings") { SettingsWindow.show(d) }
                 }
                 .padding(.top, 16)
             }

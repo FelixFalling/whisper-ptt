@@ -30,6 +30,8 @@ const STATUS = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'whisper-ptt',
 const HISTORY = GLib.build_filenamev([GLib.get_user_state_dir(), 'whisper-ptt', 'history.jsonl']);
 const HISTORY_WINDOW = GLib.build_filenamev([HOME, '.local', 'bin', 'whisper-history']);
 const HISTORY_APP = 'io.github.felixfalling.WhisperHistory.desktop';
+const SETTINGS_WINDOW = GLib.build_filenamev([HOME, '.local', 'bin', 'whisper-settings']);
+const SETTINGS_APP = 'io.github.felixfalling.WhisperSettings.desktop';
 const RECENT_COUNT = 10;
 
 const SYSTEMD = 'org.freedesktop.systemd1';
@@ -145,9 +147,11 @@ class WhisperIndicator extends QuickSettings.SystemIndicator {
                 `${GLib.shell_quote(CLI)} logs --follow`, 'Whisper Log', Gio.AppInfoCreateFlags.NEEDS_TERMINAL);
             app.launch([], global.create_app_launch_context(0, -1));
         }));
-        menu.addAction('Open Settings File', () => this._launch(() => {
-            Gio.AppInfo.launch_default_for_uri(
-                GLib.filename_to_uri(CONFIG, null), global.create_app_launch_context(0, -1));
+        // The settings window (the settings file stays one click away inside it).
+        menu.addAction('Settings', () => this._launch(() => {
+            const app = Gio.DesktopAppInfo.new(SETTINGS_APP) ?? Gio.AppInfo.create_from_commandline(
+                SETTINGS_WINDOW, 'Whisper Settings', Gio.AppInfoCreateFlags.NONE);
+            app.launch([], global.create_app_launch_context(0, -1));
         }));
         // The microphones are looked up when the menu opens, not kept up to date all day.
         menu.connect('open-state-changed', (_menu, open) => {

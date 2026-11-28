@@ -244,6 +244,78 @@ def trigger_names(cfg):
     return [cfg["key"]] if isinstance(cfg["key"], str) else list(cfg["key"])
 
 
+KEY_LABELS = {"KEY_RIGHTCTRL": "Right Ctrl", "KEY_LEFTCTRL": "Left Ctrl", "KEY_RIGHTALT": "Right Alt",
+              "KEY_LEFTALT": "Left Alt", "KEY_RIGHTSHIFT": "Right Shift", "KEY_LEFTSHIFT": "Left Shift",
+              "KEY_RIGHTMETA": "Right Super", "KEY_LEFTMETA": "Left Super", "KEY_PAUSE": "Pause",
+              "KEY_SCROLLLOCK": "Scroll Lock", "KEY_CAPSLOCK": "Caps Lock", "KEY_COMPOSE": "Menu",
+              "KEY_INSERT": "Insert"}
+
+
+def key_label(name):
+    """A key as a person calls it: KEY_RIGHTCTRL is "Right Ctrl", KEY_F18 is "F18"."""
+    return KEY_LABELS.get(name) or name.removeprefix("KEY_").replace("_", " ").title().replace(" ", "")
+
+
+def keys_in_words(names):
+    """ "Right Ctrl, F18 or Pause" """
+    labels = [key_label(name) for name in names]
+    return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " or " + labels[-1]
+
+
+# The settings window, `whisper-ptt mic` and a hand edit can all write config.json; one at a
+# time, through save_settings.
+SETTINGS_LOCK = CONFIG_PATH.with_name(".config.lock")
+
+
+def save_settings(changes, reset=()):
+    """Writes these settings into config.json, judged as load_config judges them, and
+    removes the ones in `reset` (they go back to their defaults). Everything else in the
+    file stays as it is, in its order. Written under a lock, to a private temporary file
+    that replaces the old one: the file holds the server token. Raises ValueError, naming
+    each problem, and changes nothing when any value is unusable or the file is broken."""
+    problems, clean = [], {}
+    for name, value in changes.items():
+        if name not in DEFAULTS:
+            problems.append(f"there is no setting called {name}")
+            continue
+        usable, value = _setting(name, value)
+        if usable and name == "key":
+            unknown = [n for n in ([value] if isinstance(value, str) else value)
+                       if not isinstance(getattr(ecodes, n, None), int)]
+            if unknown:
+                problems.append(f"{', '.join(unknown)} is not a key")
+                continue
+        if not usable:
+            problems.append(f"{name} cannot be {value!r}")
+        else:
+            clean[name] = value
+    problems += [f"there is no setting called {name}" for name in reset if name not in DEFAULTS]
+    if problems:
+        raise ValueError("; ".join(problems))
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(SETTINGS_LOCK, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        saved = {}
+        if CONFIG_PATH.exists():
+            try:
+                saved = json.loads(CONFIG_PATH.read_text())
+            except ValueError:
+                saved = None
+            if not isinstance(saved, dict):
+                raise ValueError(f"{CONFIG_PATH} is not a settings file any more; fix it by hand "
+                                 "first (nothing was changed)")
+        saved.update(clean)
+        for name in reset:
+            saved.pop(name, None)
+        tmp = CONFIG_PATH.with_name(".config.json.new")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(saved, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, CONFIG_PATH)
+    return clean
+
+
 _log_lock = threading.Lock()
 
 
@@ -468,6 +540,11 @@ _notes = queue.Queue()
 _last_notification_id = None
 
 
+# Whisper's own W, as in the top bar, so its banners are recognised at a glance.
+NOTIFY_ICON = (Path(__file__).resolve().parent / "gnome-extension" / "whisper-polish@felixfalling"
+               / "icons" / "whisper-ptt-symbolic.svg")
+
+
 def notify(cfg, title, body="", urgency="low", progress=False):
     """progress marks a banner that only says how far along a dictation is."""
     if cfg["notify"] and (not progress or cfg.get("notify_progress", True)):
@@ -482,7 +559,7 @@ def _show(cfg, title, body, urgency):
     keeps them out of the list and --replace-id reuses the banner we last put up.
     """
     global _last_notification_id
-    cmd = ["notify-send", "-a", "whisper-ptt", "-u", urgency,
+    cmd = ["notify-send", "-a", "Whisper", "-i", str(NOTIFY_ICON), "-u", urgency,
            "-e", "-t", str(cfg["notify_timeout_ms"]), "-p"]
     if _last_notification_id is not None:
         cmd += ["-r", str(_last_notification_id)]
@@ -1854,7 +1931,7 @@ def dictate(cfg, holder, typer, job):
     if not typed:
         log(f"nothing recognised ({job.held:.1f}s audio)")
         STATUS.update(result="nothing", result_at=time.time())
-        notify(cfg, "…nothing heard", progress=True)
+        notify(cfg, "Nothing heard", "Nothing was typed.", progress=True)
         return
     if cfg["trailing_space"]:
         typer.type(" ")
@@ -1902,7 +1979,7 @@ def main():
                 if isinstance(getattr(ecodes, name, None), int)}
     if not keycodes:
         return 1
-    keys_said = " or ".join(name.replace("KEY_", "") for name in names)
+    keys_said = keys_in_words(names)
     keep_running(notifier)
     HISTORY.enforce(cfg["history_size"])
     keep_running(history_clear_watch)
@@ -1966,7 +2043,7 @@ def main():
             notify(cfg, "Dictation ready", f"{missing} isn't plugged in, so the default "
                    "microphone will be used.")
         else:
-            notify(cfg, "Dictation ready", f"Hold {keys_said} to talk",
+            notify(cfg, "Whisper is ready", f"Hold {keys_said} to talk.",
                    progress=True)
 
     if cfg["server"]:
@@ -2033,10 +2110,11 @@ def mic_command(args, restart=True):
         else:
             print(f"warning: nothing connected matches {wanted!r}; saved anyway, "
                   "dictation will say so until it is plugged in")
-    saved = json.loads(config_path.read_text()) if config_path.exists() else {}
-    saved["microphone"] = wanted
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(json.dumps(saved, indent=2, ensure_ascii=False) + "\n")
+    try:
+        save_settings({"microphone": wanted})
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     print(f"microphone: {wanted or 'system default'}")
     if ENV_MICROPHONE and not wanted:
         print(f"note: the service environment still sets PIPEWIRE_NODE={ENV_MICROPHONE}")
@@ -2046,7 +2124,94 @@ def mic_command(args, restart=True):
     return 0
 
 
+def settings_command(args):
+    """`whisper-ptt settings`, for the settings window and for scripts:
+        settings                      the settings in use, the defaults and the saved names (JSON)
+        settings set NAME=VALUE ...   save, VALUE as JSON (a bare word is taken as text)
+        settings reset NAME ...       back to the default
+        settings apply                restart Whisper to use them, once it is idle
+        settings models               the cleanup models Ollama has (JSON)
+        settings new-token            a new token for the Mac, saved and printed
+    """
+    with contextlib.redirect_stdout(sys.stderr):
+        cfg = load_config()                 # remarks about the file go to stderr
+    action, rest = (args[0], args[1:]) if args else ("show", [])
+    try:
+        if action == "show":
+            saved = json.loads(CONFIG_PATH.read_text()) if CONFIG_PATH.exists() else {}
+            print(json.dumps({"values": cfg, "defaults": DEFAULTS, "saved": sorted(saved),
+                              "keys": {name: key_label(name) for name in trigger_names(cfg)},
+                              "path": str(CONFIG_PATH)}))
+        elif action == "set" and rest:
+            changes = {}
+            for item in rest:
+                name, sep, raw = item.partition("=")
+                if not sep:
+                    raise ValueError(f"{item!r} is not NAME=VALUE")
+                try:
+                    changes[name] = json.loads(raw)
+                except ValueError:
+                    changes[name] = raw
+            for name, value in save_settings(changes).items():
+                print(f"{name}: {json.dumps(value, ensure_ascii=False)}")
+        elif action == "reset" and rest:
+            save_settings({}, reset=rest)
+            print("back to the default: " + ", ".join(rest))
+        elif action == "apply":
+            return apply_settings()
+        elif action == "models":
+            with urllib.request.urlopen(cfg["ollama_url"].rstrip("/") + "/api/tags", timeout=5) as r:
+                print(json.dumps(sorted(m["name"] for m in json.load(r).get("models", []))))
+        elif action == "new-token":
+            import secrets
+            token = secrets.token_urlsafe(32)
+            save_settings({"server_token": token})
+            print(token)
+        else:
+            print(settings_command.__doc__, file=sys.stderr)
+            return 2
+    except (ValueError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+def apply_settings(wait=60):
+    """Restarts Whisper so it reads the settings again, if it is running, once it is idle:
+    a restart in the middle of a dictation would lose it."""
+    unit = "whisper-ptt.service"
+    if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode != 0:
+        print("Whisper is off; it uses the new settings when it is next turned on")
+        return 0
+    status = RUNTIME_DIR / "status.json"
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            state = json.loads(status.read_text()).get("state")
+        except (OSError, ValueError):
+            state = "idle"
+        if state in ("idle", "starting"):
+            break
+        time.sleep(0.5)
+    else:
+        print("Whisper is still busy; restart it later with: whisper-ptt restart", file=sys.stderr)
+        return 1
+    # The switching lock (bin/whisper-ptt, whisper-ui.py): a restart must not cross a pedal
+    # press or the Mac's switch turning Whisper off.
+    with open(Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "whisper-ptt-switch.lock", "a") as lock:
+        if not os.environ.get("WHISPER_PTT_LOCKED"):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode != 0:
+            print("Whisper was turned off meanwhile; it uses the new settings when it is next on")
+            return 0
+        subprocess.run(["systemctl", "--user", "restart", unit], check=True, timeout=60)
+    print("Whisper restarted with the new settings")
+    return 0
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["mic"]:
         sys.exit(mic_command(sys.argv[2:]))
+    if sys.argv[1:2] == ["settings"]:
+        sys.exit(settings_command(sys.argv[2:]))
     sys.exit(main() or 0)

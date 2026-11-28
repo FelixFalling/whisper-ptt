@@ -7,6 +7,7 @@ import Foundation
 struct Desktop {
     struct Failure: LocalizedError {
         let errorDescription: String?
+        var tokenRefused = false
     }
 
     /// What the remote switch reports.
@@ -78,7 +79,15 @@ struct Desktop {
         let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
-            throw Failure(errorDescription: reply["error"] as? String ?? "The desktop answered \(status)")
+            switch status {
+            case 401:
+                throw Failure(errorDescription: "The desktop refused the token. Copy it from the desktop's "
+                              + "Whisper Settings (More, Token) into Settings here.", tokenRefused: true)
+            case 403:
+                throw Failure(errorDescription: "The desktop answers over Tailscale only. Is Tailscale on here?")
+            default:
+                throw Failure(errorDescription: reply["error"] as? String ?? "The desktop answered \(status)")
+            }
         }
         return reply
     }

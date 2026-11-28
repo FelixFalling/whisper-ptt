@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Whisper Settings
+Comment=Dictation keys, microphone, cleanup and transcription settings
+Exec=@BIN@/whisper-settings
+Icon=audio-input-microphone
+Terminal=false
+Categories=Settings;GTK;
+Keywords=whisper;dictation;speech;microphone;cleanup;transcription;settings;
+StartupNotify=true

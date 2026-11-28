@@ -35,6 +35,8 @@ HELPER = Path(__file__).resolve().parent / "whisper-ui.py"
 TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 MAX_BODY = 1024
 SWITCH_LOCK = threading.Lock()          # one start or stop at a time
+WATCH_SECONDS = 10                      # how often the settings are looked at again
+TAILSCALE_SECONDS = 60                  # and Tailscale's address
 
 
 def log(msg):
@@ -56,6 +58,53 @@ def control_port(cfg):
         return wanted
     server = cfg.get("server_port", 8765)
     return (server if type(server) is int and 0 < server < 65535 else 8765) + 1
+
+
+def wanted(cfg):
+    """What the settings ask of the switch: None (stay off), or (server_host, port)."""
+    if not cfg.get("server") or not cfg.get("server_control", True):
+        return None
+    if not str(cfg.get("server_token") or ""):
+        return None
+    return (cfg.get("server_host", "tailscale"), control_port(cfg))
+
+
+def config_stamp():
+    try:
+        stat = CONFIG.stat()
+        return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+    except OSError:
+        return None
+
+
+def start_over(why):
+    """The process becomes a fresh copy of itself: the simplest way to listen somewhere else
+    (or stop listening) with nothing of the old state left behind."""
+    log(f"{why}; starting again with the new settings")
+    sys.stdout.flush()
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+def watch(started, bound_host, sleep=time.sleep):
+    """Keeps the switch in step with its settings: switched on, off, moved to another port
+    in the settings window, or Tailscale given another address, it starts over within a few
+    seconds. It used to exit when switched off in the settings, and switching it back on
+    then did nothing until the next login."""
+    stamp, checked_tailscale = config_stamp(), time.monotonic()
+    while True:
+        sleep(WATCH_SECONDS)
+        now = config_stamp()
+        if now != stamp:
+            stamp = now
+            if wanted(load_config()) != started:
+                start_over("the settings changed")
+                return              # only reached when start_over is replaced in tests
+        if started and started[0] == "tailscale" and time.monotonic() - checked_tailscale >= TAILSCALE_SECONDS:
+            checked_tailscale = time.monotonic()
+            address = tailscale_ip()
+            if address and address != bound_host:
+                start_over(f"Tailscale's address is now {address}")
+                return
 
 
 def tailscale_ip():
@@ -181,13 +230,13 @@ def make_server(host, port, tailnet_only, token=None):
 
 def main():
     cfg = load_config()
-    if not cfg.get("server") or not cfg.get("server_control", True):
-        log("server or server_control is off in config.json; the remote switch stays off")
+    started = wanted(cfg)
+    if started is None:
+        log("off in the settings (Transcribe for the Mac, Let the Mac Turn Whisper On and Off, "
+            "or no token); waiting to be switched on")
+        watch(None, None)
         return 0
     token = str(cfg.get("server_token") or "")
-    if not token:
-        log("server_token is empty; the remote switch stays off")
-        return 0
     if len(token) < 20:
         log("warning: server_token is short; use a long random one "
             "(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')")
@@ -204,7 +253,10 @@ def main():
         log(f"cannot listen on {host}:{port}: {exc}")
         return 1                         # systemd tries again (the address may not be up yet)
     log(f"remote switch on http://{host}:{port}")
-    srv.serve_forever(poll_interval=None)    # sleeps until a request comes; nothing shuts it down
+    # Sleeps until a request comes; the process is replaced (start_over), never shut down.
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": None}, daemon=True).start()
+    watch(started, host)
+    return 0
 
 
 if __name__ == "__main__":

@@ -401,6 +401,31 @@ final class Dictation: ObservableObject {
         }
     }
 
+    /// Waits for any dictation to finish, then quits and opens again: the settings are read
+    /// at start. The same way as Permissions.resetAndRelaunch.
+    func relaunchWhenIdle() {
+        Task {
+            while capturing || busy > 0 { try? await Task.sleep(for: .milliseconds(300)) }
+            Log.write("restarting to use the changed settings")
+            let again = Process()
+            again.executableURL = URL(fileURLWithPath: "/bin/sh")
+            again.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+            try? again.run()
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// For the settings window's Clear (it asks first, as the menu does).
+    func clearHistoryNow() {
+        guard history.clear() else {
+            problem = "Could not clear the dictation history"
+            return
+        }
+        recent = []
+        last = nil
+        showEarlier = false
+    }
+
     /// Deletes every kept dictation on the second click within four seconds. Asked in the
     /// menu itself: an alert made this app the active one, and a dictation finishing just
     /// then was pasted into the alert and lost.
@@ -474,8 +499,13 @@ final class Dictation: ObservableObject {
                 setLink(.desktop(name))
             case (.failure, .success(let state)):
                 setLink(state.active ? .starting(state.host) : .off(state.host))
-            case (.failure(let error), .failure):
-                setLink(.away, why: error.localizedDescription)
+            case (.failure(let error), .failure(let switchError)):
+                // A refused token is not "asleep": the menu says so and opens Settings.
+                if let refused = [error, switchError].compactMap({ $0 as? Desktop.Failure }).first(where: \.tokenRefused) {
+                    setLink(.notSetUp(refused.errorDescription ?? "The desktop refused the token"))
+                } else {
+                    setLink(.away, why: error.localizedDescription)
+                }
             }
         }
     }

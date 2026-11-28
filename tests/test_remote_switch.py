@@ -1,6 +1,9 @@
 """Tests for bin/whisper-control.py, the remote switch the Mac uses. Standard library only;
 whisper-ui.py (systemd, Ollama) is never run."""
-import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
+try:  # first: the tests' temporary files go in one folder (tests/scratch.py)
+    import scratch  # noqa: F401
+except ModuleNotFoundError:  # run as tests.<module> from the repository
+    from tests import scratch  # noqa: F401
 import importlib.util
 import json
 import threading
@@ -139,6 +142,79 @@ class RemoteSwitchTests(unittest.TestCase):
         # A setting that is no port must not stop the switch from starting.
         self.assertEqual(C.control_port({"control_port": "abc", "server_port": "x"}), 8766)
         self.assertEqual(C.control_port({"control_port": None, "server_port": 9000}), 9001)
+
+
+class FollowsItsSettings(unittest.TestCase):
+    """The switch keeps in step with the settings window and Tailscale by itself."""
+
+    def run_watch(self, started, configs, bound="100.64.0.5", addresses=()):
+        """Runs watch() over a sequence of settings files; returns why it started over."""
+        configs, addresses = list(configs), list(addresses)
+        why, stamps = [], iter(range(1000))
+
+        def sleep(_):
+            if not configs:
+                raise StopIteration
+        def load():
+            return configs.pop(0)
+        with patch.object(C, "start_over", side_effect=lambda reason: why.append(reason)), \
+                patch.object(C, "load_config", side_effect=load), \
+                patch.object(C, "config_stamp", side_effect=lambda: next(stamps)), \
+                patch.object(C, "tailscale_ip", side_effect=lambda: addresses.pop(0) if addresses else bound), \
+                patch.object(C, "TAILSCALE_SECONDS", 0):
+            try:
+                C.watch(started, bound, sleep=sleep)
+            except StopIteration:
+                pass
+        return why
+
+    ON = {"server": True, "server_token": "t" * 30, "server_port": 8765}
+
+    def test_what_the_settings_ask_for(self):
+        self.assertEqual(C.wanted(self.ON), ("tailscale", 8766))
+        self.assertIsNone(C.wanted({**self.ON, "server": False}))
+        self.assertIsNone(C.wanted({**self.ON, "server_control": False}))
+        self.assertIsNone(C.wanted({**self.ON, "server_token": ""}))
+        self.assertEqual(C.wanted({**self.ON, "control_port": 9000}), ("tailscale", 9000))
+
+    # BUG: switched off at start, it exited, and switching it on in the settings did nothing.
+    def test_switched_off_it_waits_and_comes_on_when_switched_on(self):
+        why = self.run_watch(None, [{**self.ON, "server": False}, self.ON])
+        self.assertEqual(why, ["the settings changed"])
+
+    def test_a_new_port_or_switching_off_starts_it_over_and_other_changes_do_not(self):
+        started = C.wanted(self.ON)
+        self.assertEqual(self.run_watch(started, [{**self.ON, "model": "small"}]), [])
+        self.assertEqual(self.run_watch(started, [{**self.ON, "server_port": 9100}]), ["the settings changed"])
+        self.assertEqual(self.run_watch(started, [{**self.ON, "server_control": False}]), ["the settings changed"])
+
+    def test_a_new_tailscale_address_starts_it_over(self):
+        started = C.wanted(self.ON)
+        self.assertEqual(self.run_watch(started, [self.ON], addresses=["100.64.0.9"]),
+                         ["Tailscale's address is now 100.64.0.9"])
+
+
+class OneSwitchAtATime(unittest.TestCase):
+    def test_the_lock_is_shared_and_never_waited_for_twice(self):
+        import os, subprocess, sys, tempfile
+        ui = Path(__file__).resolve().parent.parent / "bin" / "whisper-ui.py"
+        runtime = tempfile.mkdtemp()
+        lock = open(os.path.join(runtime, "whisper-ptt-switch.lock"), "a")
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)              # held, as a pedal press would
+        probe = ("import importlib.util,sys,os;s=importlib.util.spec_from_file_location('u',sys.argv[1]);"
+                 "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.one_at_a_time();print('got it')")
+        env = {**os.environ, "XDG_RUNTIME_DIR": runtime}
+        env.pop("WHISPER_PTT_LOCKED", None)
+        waiting = subprocess.Popen([sys.executable, "-c", probe, str(ui)], env=env, stdout=subprocess.PIPE, text=True)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            waiting.communicate(timeout=0.5)            # it waits for the lock
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        self.assertEqual(waiting.communicate(timeout=5)[0].strip(), "got it")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        inside = subprocess.run([sys.executable, "-c", probe, str(ui)], env={**env, "WHISPER_PTT_LOCKED": "1"},
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(inside.stdout.strip(), "got it", "a command run under the lock waited for it")
 
 
 if __name__ == "__main__":

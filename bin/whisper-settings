@@ -1,0 +1,3 @@
+#!/bin/sh
+# The Whisper Settings window. ~/.local/bin/whisper-settings links here.
+exec gjs -m "$(dirname "$(readlink -f "$0")")/whisper-settings.js" "$@"

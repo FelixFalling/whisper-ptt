@@ -32,11 +32,8 @@ struct Panel: View {
                         .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 }
             }
-            MenuItem("Settings File…") {
-                NSWorkspace.shared.open([Config.url],
-                                        withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
-                                        configuration: NSWorkspace.OpenConfiguration())
-            }
+            MenuItem("Settings…", shortcut: "⌘,") { SettingsWindow.show(d) }
+                .keyboardShortcut(",")
             MenuItem("Show Log") { NSWorkspace.shared.open(Log.url) }
             if !d.recent.isEmpty {
                 MenuItem(d.confirmingClear ? "Click Again to Delete Every Dictation" : "Clear Dictation History…",
@@ -125,7 +122,7 @@ struct Panel: View {
                                             : "Asleep, shut down, or not on Tailscale") { d.refreshLink() }
         case .notSetUp(let why):
             Row(icon: "desktopcomputer", tint: nil, title: "Desktop not set up", detail: why) {
-                NSWorkspace.shared.open(Config.url)
+                SettingsWindow.show(d)
             }
         }
     }

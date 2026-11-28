@@ -1,7 +1,10 @@
 """bin/whisper-ptt as a foot pedal or a script runs it, against stand-ins for systemctl,
 notify-send and curl, in a throwaway home folder: the real service and settings are never
 touched. Each test is a breaking point that was found by using it."""
-import scratch  # noqa: F401  (first: the tests' temporary files go in one folder)
+try:  # first: the tests' temporary files go in one folder (tests/scratch.py)
+    import scratch  # noqa: F401
+except ModuleNotFoundError:  # run as tests.<module> from the repository
+    from tests import scratch  # noqa: F401
 import json
 import os
 import subprocess
@@ -69,7 +72,7 @@ class PolishCommandTests(Sandbox):
         result, log = self.run_cli("active", "polish", "toggle")
         self.assertEqual((result.returncode, self.setting()), (0, "on"))
         self.assertIn("warm", log)
-        self.assertIn("Cleanup ON", log)
+        self.assertIn("Cleanup is on", log)
         result, log = self.run_cli("active", "polish", "toggle")
         self.assertEqual(self.setting(), "off")
         self.assertNotIn("warm", log)
@@ -106,9 +109,9 @@ class OnOffCommandTests(Sandbox):
 
     def test_the_pedal_says_which_way_it_switched(self):
         result, log = self.run_toggle("active", "--notify")
-        self.assertIn("notify -a whisper-ptt -e -t 2000 Whisper OFF", log)
+        self.assertIn("Whisper is off", log)
         result, log = self.run_toggle("inactive", "--notify")
-        self.assertIn("Whisper ON", log)
+        self.assertIn("Whisper is on", log)
         self.assertNotIn("keep_alive", log, "turning on unloaded the model")
         result, log = self.run_toggle("inactive")
         self.assertNotIn("notify", log, "a banner without --notify")
